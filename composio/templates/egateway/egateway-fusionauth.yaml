@@ -232,13 +232,13 @@ spec:
               readOnly: true
           readinessProbe:
             httpGet:
-              path: /api/status
+              path: /api/health
               port: http
             initialDelaySeconds: 30
             periodSeconds: 10
           livenessProbe:
             httpGet:
-              path: /api/status
+              path: /api/health
               port: http
             initialDelaySeconds: 120
             periodSeconds: 30
