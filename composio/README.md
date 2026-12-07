@@ -37,6 +37,7 @@ and the optional [autoscaling values profile](values-autoscaling.yaml).
 | apollo.dbInit.image.pullPolicy | string | `"Always"` | Image pull policy |
 | apollo.dbInit.image.repository | string | `"composio-self-host/apollo-db-init"` | Database init image repository |
 | apollo.dbInit.image.tag | string | `"release-20251209_00"` | Database init image tag |
+| apollo.decisionModelsSessionHooks | string | `""` | Decision models that judge session hooks. |
 | apollo.disableSensitiveCredentialsMasking | bool | `false` | Disable sensitive credential masking in self-hosted Apollo via DISABLE_SENSITIVE_CREDENTIALS_MASKING. |
 | apollo.image.pullPolicy | string | `"Always"` | Image pull policy |
 | apollo.image.repository | string | `"composio-self-host/apollo"` | Apollo image repository |
@@ -46,6 +47,10 @@ and the optional [autoscaling values profile](values-autoscaling.yaml).
 | apollo.ingress.enabled | bool | `false` | Enable ingress |
 | apollo.ingress.host | string | `"abc.example.com"` | Hostname for Apollo ingress |
 | apollo.ingress.tls | list | `[]` | TLS configuration |
+| apollo.languageModelsInvokeLlm | string | `""` | Models that answer the workbench's invoke_llm. |
+| apollo.languageModelsPlanSearchRerank | string | `""` | Models that rerank cached plans for search. Empty uses "openai > gpt-5.2". |
+| apollo.languageModelsToolSearchRerank | string | `""` | Models that rerank tool search candidates. Empty uses "openai > gpt-5.2". |
+| apollo.languageModelsWorkbenchSyntaxRepair | string | `""` | Models that repair workbench Python syntax. |
 | apollo.objectStorage.accessKey.key | string | `"S3_ACCESS_KEY_ID"` | Key name in the secret |
 | apollo.objectStorage.accessKey.secretName | string | `"s3-cred"` | Secret name containing S3 access key |
 | apollo.objectStorage.azureConnectionString.key | string | `"AZURE_CONNECTION_STRING"` | Key name in the secret |

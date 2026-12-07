@@ -343,3 +343,79 @@ tests:
       - equal:
           path: data.SEARCH_RERANK_DEADLINE_MS
           value: "999000"
+
+  - it: should rerank both searches with OpenAI gpt-5.2 by default
+    set:
+      apollo.search.enabled: true
+    asserts:
+      - equal:
+          path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK
+          value: "openai > gpt-5.2"
+      - equal:
+          path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
+          value: "openai > gpt-5.2"
+      - notExists:
+          path: data.RERANKER_MODEL
+      - notExists:
+          path: data.RERANKER_OPENAI_COMPAT_BASE_URL
+
+  - it: should carry a legacy reranker.model into both rerank lists
+    set:
+      apollo.search.enabled: true
+      apollo.search.reranker.model: "bedrock:anthropic.claude-3-haiku-20240307-v1:0"
+    asserts:
+      - equal:
+          path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK
+          value: "bedrock > anthropic.claude-3-haiku-20240307-v1:0"
+      - equal:
+          path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
+          value: "bedrock > anthropic.claude-3-haiku-20240307-v1:0"
+
+  - it: should let each rerank list override the legacy reranker.model
+    set:
+      apollo.search.enabled: true
+      apollo.search.reranker.model: "openai:gpt-5-mini"
+      apollo.languageModelsPlanSearchRerank: '[{"model":"openai > gpt-5-mini","providerOptions":{"openai":{"reasoningEffort":"low"}}}]'
+    asserts:
+      - equal:
+          path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK
+          value: '[{"model":"openai > gpt-5-mini","providerOptions":{"openai":{"reasoningEffort":"low"}}}]'
+      - equal:
+          path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
+          value: "openai > gpt-5-mini"
+
+  - it: should leave a legacy reranker.model without a provider to the default
+    set:
+      apollo.search.enabled: true
+      apollo.search.reranker.model: "gemini"
+    asserts:
+      - equal:
+          path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
+          value: "openai > gpt-5.2"
+
+  - it: should leave Apollo's built-in model lists in place by default
+    asserts:
+      - notExists:
+          path: data.LANGUAGE_MODELS_INVOKE_LLM
+      - notExists:
+          path: data.LANGUAGE_MODELS_WORKBENCH_SYNTAX_REPAIR
+      - notExists:
+          path: data.DECISION_MODELS_SESSION_HOOKS
+      - notExists:
+          path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
+
+  - it: should pass configured model lists to Apollo
+    set:
+      apollo.languageModelsInvokeLlm: "openai > gpt-5.2"
+      apollo.languageModelsWorkbenchSyntaxRepair: "openai > gpt-5-mini"
+      apollo.decisionModelsSessionHooks: "typesafe > jev-latest"
+    asserts:
+      - equal:
+          path: data.LANGUAGE_MODELS_INVOKE_LLM
+          value: "openai > gpt-5.2"
+      - equal:
+          path: data.LANGUAGE_MODELS_WORKBENCH_SYNTAX_REPAIR
+          value: "openai > gpt-5-mini"
+      - equal:
+          path: data.DECISION_MODELS_SESSION_HOOKS
+          value: "typesafe > jev-latest"
