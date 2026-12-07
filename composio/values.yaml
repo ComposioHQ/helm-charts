@@ -342,9 +342,6 @@ apollo:
       collection: "ToolSchemas"
       # -- Weaviate API key (optional, only needed for Weaviate Cloud)
       # apiKey: ""
-    # Rerank models moved to apollo.languageModelsPlanSearchRerank and
-    # apollo.languageModelsToolSearchRerank. A legacy reranker.model ("openai:gpt-5.2") is still
-    # read as the default for both.
 # Thermos service configuration (workflow execution service)
 thermos:
   # -- Number of Thermos pod replicas

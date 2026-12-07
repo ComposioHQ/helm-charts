@@ -359,36 +359,14 @@ tests:
       - notExists:
           path: data.RERANKER_OPENAI_COMPAT_BASE_URL
 
-  - it: should carry a legacy reranker.model into both rerank lists
+  - it: should let each rerank list be set on its own
     set:
       apollo.search.enabled: true
-      apollo.search.reranker.model: "bedrock:anthropic.claude-3-haiku-20240307-v1:0"
-    asserts:
-      - equal:
-          path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK
-          value: "bedrock > anthropic.claude-3-haiku-20240307-v1:0"
-      - equal:
-          path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
-          value: "bedrock > anthropic.claude-3-haiku-20240307-v1:0"
-
-  - it: should let each rerank list override the legacy reranker.model
-    set:
-      apollo.search.enabled: true
-      apollo.search.reranker.model: "openai:gpt-5-mini"
       apollo.languageModelsPlanSearchRerank: '[{"model":"openai > gpt-5-mini","providerOptions":{"openai":{"reasoningEffort":"low"}}}]'
     asserts:
       - equal:
           path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK
           value: '[{"model":"openai > gpt-5-mini","providerOptions":{"openai":{"reasoningEffort":"low"}}}]'
-      - equal:
-          path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
-          value: "openai > gpt-5-mini"
-
-  - it: should leave a legacy reranker.model without a provider to the default
-    set:
-      apollo.search.enabled: true
-      apollo.search.reranker.model: "gemini"
-    asserts:
       - equal:
           path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
           value: "openai > gpt-5.2"
