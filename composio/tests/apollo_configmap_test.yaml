@@ -344,16 +344,25 @@ tests:
           path: data.SEARCH_RERANK_DEADLINE_MS
           value: "999000"
 
-  - it: should rerank both searches with OpenAI gpt-5.2 by default
+  - it: should run every model list on OpenAI gpt-6-luna by default
     set:
       apollo.search.enabled: true
     asserts:
       - equal:
           path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK
-          value: "openai > gpt-5.2"
+          value: "openai > gpt-6-luna"
       - equal:
           path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
-          value: "openai > gpt-5.2"
+          value: "openai > gpt-6-luna"
+      - equal:
+          path: data.LANGUAGE_MODELS_INVOKE_LLM
+          value: "openai > gpt-6-luna"
+      - equal:
+          path: data.LANGUAGE_MODELS_WORKBENCH_SYNTAX_REPAIR
+          value: "openai > gpt-6-luna"
+      - equal:
+          path: data.DECISION_MODELS_SESSION_HOOKS
+          value: "openai > gpt-6-luna"
       - notExists:
           path: data.RERANKER_MODEL
       - notExists:
@@ -362,38 +371,42 @@ tests:
   - it: should let each rerank list be set on its own
     set:
       apollo.search.enabled: true
-      apollo.languageModelsPlanSearchRerank: '[{"model":"openai > gpt-5-mini","providerOptions":{"openai":{"reasoningEffort":"low"}}}]'
+      apollo.languageModelsPlanSearchRerank: '[{"model":"openai > gpt-6-luna","providerOptions":{"openai":{"reasoningEffort":"low"}}}]'
     asserts:
       - equal:
           path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK
-          value: '[{"model":"openai > gpt-5-mini","providerOptions":{"openai":{"reasoningEffort":"low"}}}]'
+          value: '[{"model":"openai > gpt-6-luna","providerOptions":{"openai":{"reasoningEffort":"low"}}}]'
       - equal:
           path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
-          value: "openai > gpt-5.2"
+          value: "openai > gpt-6-luna"
 
-  - it: should leave Apollo's built-in model lists in place by default
+  - it: should leave a list to Apollo's built-in models when set empty
+    set:
+      apollo.search.enabled: true
+      apollo.languageModelsToolSearchRerank: ""
+      apollo.decisionModelsSessionHooks: ""
     asserts:
       - notExists:
-          path: data.LANGUAGE_MODELS_INVOKE_LLM
-      - notExists:
-          path: data.LANGUAGE_MODELS_WORKBENCH_SYNTAX_REPAIR
+          path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
       - notExists:
           path: data.DECISION_MODELS_SESSION_HOOKS
+
+  - it: should render rerank lists only when search is enabled
+    asserts:
       - notExists:
           path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
+      - equal:
+          path: data.LANGUAGE_MODELS_INVOKE_LLM
+          value: "openai > gpt-6-luna"
 
   - it: should pass configured model lists to Apollo
     set:
-      apollo.languageModelsInvokeLlm: "openai > gpt-5.2"
-      apollo.languageModelsWorkbenchSyntaxRepair: "openai > gpt-5-mini"
+      apollo.languageModelsInvokeLlm: "openai > gpt-6-sol"
       apollo.decisionModelsSessionHooks: "typesafe > jev-latest"
     asserts:
       - equal:
           path: data.LANGUAGE_MODELS_INVOKE_LLM
-          value: "openai > gpt-5.2"
-      - equal:
-          path: data.LANGUAGE_MODELS_WORKBENCH_SYNTAX_REPAIR
-          value: "openai > gpt-5-mini"
+          value: "openai > gpt-6-sol"
       - equal:
           path: data.DECISION_MODELS_SESSION_HOOKS
           value: "typesafe > jev-latest"

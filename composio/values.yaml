@@ -291,19 +291,19 @@ apollo:
     # -- Number of pods to scale up at once
     scaleUpPods: 4
   # Model lists: Apollo's LANGUAGE_MODELS_* and DECISION_MODELS_* env vars, named after them.
-  # Each takes one model ID, "<provider> > <model>" (e.g. "openai > gpt-5.2"), or a JSON list
-  # such as '[{"model":"openai > gpt-5.2","providerOptions":{"openai":{"reasoningEffort":"low"}}}]'.
+  # Each takes one model ID, "<provider> > <model>", or a JSON list such as
+  # '[{"model":"openai > gpt-6-luna","providerOptions":{"openai":{"reasoningEffort":"low"}}}]'.
   # The openai provider uses openAI.secretRef and openAI.baseUrl. Empty leaves Apollo's built-in list.
-  # -- Models that rerank cached plans for search. Empty uses "openai > gpt-5.2".
-  languageModelsPlanSearchRerank: ""
-  # -- Models that rerank tool search candidates. Empty uses "openai > gpt-5.2".
-  languageModelsToolSearchRerank: ""
-  # -- Models that answer the workbench's invoke_llm.
-  languageModelsInvokeLlm: ""
-  # -- Models that repair workbench Python syntax.
-  languageModelsWorkbenchSyntaxRepair: ""
-  # -- Decision models that judge session hooks.
-  decisionModelsSessionHooks: ""
+  # -- Models that rerank cached plans for search
+  languageModelsPlanSearchRerank: "openai > gpt-6-luna"
+  # -- Models that rerank tool search candidates
+  languageModelsToolSearchRerank: "openai > gpt-6-luna"
+  # -- Models that answer the workbench's invoke_llm
+  languageModelsInvokeLlm: "openai > gpt-6-luna"
+  # -- Models that repair workbench Python syntax
+  languageModelsWorkbenchSyntaxRepair: "openai > gpt-6-luna"
+  # -- Decision models that judge session hooks
+  decisionModelsSessionHooks: "openai > gpt-6-luna"
   # Search System Configuration
   search:
     # -- Enable search system
