@@ -360,6 +360,34 @@ and the optional [autoscaling values profile](values-autoscaling.yaml).
 
 ## Upgrading
 
+### Apollo search rerankers
+
+When upgrading an installation that uses OpenAI for search, replace
+`apollo.search.reranker.model: "openai:gpt-5.2"` with the two overrides below.
+Apply these values even if the previous chart supplied the model by default.
+Use an Apollo image with the self-hosted OpenAI Responses provider.
+If your values still set only the old `model` field, Helm stops the upgrade
+and asks you to migrate it or remove it to use Apollo's defaults.
+
+```yaml
+apollo:
+  search:
+    enabled: true
+    reranker:
+      planModels: "openai > gpt-5.2"
+      toolModels: "openai > gpt-5.2"
+```
+
+Each value accepts a `provider > model` string or an ordered YAML list of model
+IDs and objects with `model` and optional call settings such as `providerOptions`.
+Helm writes the values to `LANGUAGE_MODELS_PLAN_SEARCH_RERANK` and
+`LANGUAGE_MODELS_TOOL_SEARCH_RERANK`. Leave either unset to use its
+`languageModelsPlanSearchRerank` or `languageModelsToolSearchRerank` LaunchDarkly
+flag, then Apollo's built-in defaults. Configure credentials for the providers
+you select. Set `apollo.search.reranker.openaiCompatBaseUrl` for a separate
+reranker gateway. To inherit `openAI.baseUrl` when upgrading with
+`--reuse-values`, clear any previous reranker URL by setting it to `""`.
+
 ### Redis Sentinel support
 
 For a standalone step-by-step guide, see [docs/redis-sentinel.md](../docs/redis-sentinel.md).

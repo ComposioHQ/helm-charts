@@ -150,10 +150,16 @@ data:
   UNIFIED_VECTOR_STORE_INDEX_PLAN: {{ .Values.apollo.search.unified.indexPlan | default "UsecasePlans" | quote }}
   {{- end }}
   # Reranker Configuration
-  RERANKER_MODEL: {{ .Values.apollo.search.reranker.model | default "openai:gpt-5.2" | quote }}
-  {{- if .Values.apollo.search.reranker.openaiCompatBaseUrl }}
-  RERANKER_OPENAI_COMPAT_BASE_URL: {{ .Values.apollo.search.reranker.openaiCompatBaseUrl | quote }}
-  {{- else }}
-  RERANKER_OPENAI_COMPAT_BASE_URL: "https://api.openai.com/v1"
+  {{- $reranker := .Values.apollo.search.reranker | default dict }}
+  {{- if and $reranker.model (not (or $reranker.planModels $reranker.toolModels)) }}
+  {{- fail "migrate apollo.search.reranker.model to planModels and toolModels using 'provider > model', or remove it to use Apollo's feature flags and defaults" }}
+  {{- end }}
+  {{- range $name, $models := dict "LANGUAGE_MODELS_PLAN_SEARCH_RERANK" $reranker.planModels "LANGUAGE_MODELS_TOOL_SEARCH_RERANK" $reranker.toolModels }}
+  {{- with $models }}
+  {{ $name }}: {{ ternary . (mustToRawJson .) (kindIs "string" .) | quote }}
+  {{- end }}
+  {{- end }}
+  {{- with $reranker.openaiCompatBaseUrl }}
+  RERANKER_OPENAI_COMPAT_BASE_URL: {{ . | quote }}
   {{- end }}
   {{- end }}
