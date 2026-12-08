@@ -1,0 +1,237 @@
+// Runs in the Glean Apollo image. Keep diagnostics and all secret material in memory.
+import { createHash, createHmac } from "node:crypto";
+import { SQL } from "bun";
+
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+const legacyProject = "admin_workspace_first_project";
+const identifyProject = "admin@glean.com_workspace_first_project";
+
+function check(condition, message) {
+  if (!condition) throw new ValidationError(message);
+}
+class ValidationError extends Error {}
+
+async function diagnostics(env) {
+  const response = await fetch(new URL("/api/v3/self_hosted/tenancy", env.APOLLO_URL), {
+    headers: { "x-composio-admin-token": env.ADMIN_TOKEN },
+    redirect: "error",
+    signal: AbortSignal.timeout(60000),
+  });
+  check(response.ok, `Apollo tenancy diagnostics returned HTTP ${response.status}`);
+  const data = await response.json();
+  check(!data.next_cursor && Array.isArray(data.structure?.organisations),
+    "Expected the full Glean tenancy diagnostics response");
+  return data.structure;
+}
+
+// Inspect incoming foreign keys, including MCP, triggers and org-member resources.
+// Use database-quoted identifiers and join on the actual referenced columns (some
+// tables use nano IDs or composite keys). Unknown relationships with rows block apply.
+async function incomingReferences(tx) {
+  return tx`
+    SELECT true AS fk, parent.relname AS parent, child.relname AS child, ns.nspname AS schema,
+           format('%I.%I', ns.nspname, child.relname) AS relation,
+           string_agg(format('c.%I = p.%I', ca.attname, pa.attname),
+                      ' AND ' ORDER BY k.i) AS predicate
+    FROM pg_constraint f
+    JOIN pg_class parent ON parent.oid = f.confrelid
+    JOIN pg_class child ON child.oid = f.conrelid
+    JOIN pg_namespace ns ON ns.oid = child.relnamespace
+    CROSS JOIN LATERAL generate_subscripts(f.conkey, 1) k(i)
+    JOIN pg_attribute ca ON ca.attrelid = f.conrelid AND ca.attnum = f.conkey[k.i]
+    JOIN pg_attribute pa ON pa.attrelid = f.confrelid AND pa.attnum = f.confkey[k.i]
+    WHERE f.contype = 'f' AND f.confrelid IN
+      ('public.orgs'::regclass, 'public.projects'::regclass, 'public.user_org_mapping'::regclass)
+    GROUP BY f.oid, parent.relname, child.relname, ns.nspname
+    UNION ALL
+    -- These Glean schema columns carry tenant IDs without foreign keys. Some
+    -- only exist in later image tags. Both UUIDs and public IDs occur in logs.
+    SELECT false, col.parent, col.child, 'public', format('public.%I', col.child),
+           format('c.%I IN (p.id, p."nanoId")', col.att)
+    FROM (VALUES ('projects','auth_configs','clientId'), ('projects','trigger_event_logs','projectId'),
+                 ('projects','default_auth_configs','clientId'), ('projects','tool_execution_files','projectId'),
+                 ('projects','webhook_endpoints','clientId'), ('projects','audit_logs','project_id'),
+                 ('orgs','audit_logs','org_id'), ('orgs','ba_session','selected_org_id')) col(parent,child,att)
+    JOIN pg_attribute attr ON attr.attrelid = to_regclass(format('public.%I', col.child))
+                          AND attr.attname = col.att AND NOT attr.attisdropped
+    ORDER BY relation, parent, predicate`;
+}
+
+async function occupiedReferences(tx, refs, ids) {
+  const blockers = [];
+  for (const ref of refs) {
+    // These relationships are inspected explicitly in validate(). A revoked key
+    // may remain in the database for audit without authorizing a request.
+    if (ref.schema === "public" && ref.parent === "orgs" &&
+        ["projects", "user_org_mapping"].includes(ref.child)) continue;
+    const keyFilter = ref.relation === "public.project_api_keys" && ref.parent === "projects"
+      ? ' AND c."deletedAt" IS NULL' : "";
+    const [row] = await tx.unsafe(`
+      SELECT EXISTS (SELECT 1 FROM ${ref.relation} c JOIN public.${ref.parent} p
+        ON ${ref.predicate} WHERE p.id = $1 ${keyFilter}) AS occupied`, [ids[ref.parent]]);
+    if (row.occupied) blockers.push(ref.relation);
+  }
+  return [...new Set(blockers)];
+}
+
+async function validate(tx, snapshot, deployedHash, refs) {
+  const orgs = await tx`
+    SELECT o.id, o."nanoId" AS nano, o.name, o.plan,
+           EXISTS (SELECT 1 FROM public.user_org_mapping m JOIN public.users u ON u.id = m."userId"
+                   WHERE m."orgId" = o.id AND m.role = 'ADMIN'
+                     AND m."deletedAt" IS NULL AND u."deletedAt" IS NULL) AS has_admin
+    FROM public.orgs o WHERE NOT o.deleted ORDER BY o."nanoId"`;
+  const projects = await tx`
+    SELECT p.id, p."nanoId" AS nano, p."orgId" AS org, p.name,
+           p."webhookURL" IS NULL AND p."eventWebhookURL" IS NULL AND p."triggersEnabled"
+             AND p.type = 'DEVELOPER' AND p.config::jsonb <@
+             '{"is2FAEnabled":true,"maskSecretKeysInConnectedAccounts":true,"logVisibilitySetting":"show_all","isComposioLinkEnabledForManagedAuth":false,"tempSignedUrlFileExpiryInSeconds":3600}'::jsonb AS default_settings,
+           (SELECT count(*)::int FROM public.auth_configs a
+              WHERE a."projectId" = p.id AND NOT a.deleted) AS configs,
+           (SELECT count(*)::int FROM public.connected_accounts a
+              WHERE a."projectId" = p.id AND NOT a.deleted) AS accounts
+    FROM public.projects p WHERE NOT p.deleted ORDER BY p."nanoId"`;
+  const keys = await tx`
+    SELECT k.id, k."projectId" AS project, k."hashedKey" = ${deployedHash} AS deployed,
+           k."hashedKey" <> '' AS has_hash, r.id IS NOT NULL AS recoverable,
+           EXISTS (SELECT 1 FROM public.user_org_mapping m JOIN public.users u ON u.id = m."userId"
+                   WHERE m."userId" = k."orgMemberId" AND m."orgId" = p."orgId"
+                     AND m."deletedAt" IS NULL AND u."deletedAt" IS NULL) AS member_valid
+    FROM public.project_api_keys k JOIN public.projects p ON p.id = k."projectId"
+    LEFT JOIN self_hosted.recoverable_project_api_keys r ON r."apiKeyId" = k.id
+    WHERE NOT p.deleted AND NOT k.deleted AND k."deletedAt" IS NULL ORDER BY k.id`;
+
+  const summary = projects.map(p => ({
+    project: p.nano,
+    org: orgs.find(o => o.id === p.org)?.nano,
+    authConfigs: p.configs,
+    connectedAccounts: p.accounts,
+    keys: keys.filter(k => k.project === p.id).map(k => ({
+      id: k.id, matchesDeployedKey: k.deployed, hasRecoverableCiphertext: k.recoverable,
+    })),
+  }));
+  console.log(JSON.stringify({ projects: summary }));
+  check(orgs.length === snapshot.organisations.length, "Apollo and PostgreSQL organization inventories differ");
+  for (const org of orgs) {
+    const liveOrg = snapshot.organisations.find(o => o.org_id === org.nano);
+    const children = projects.filter(p => p.org === org.id);
+    check(liveOrg?.projects?.length === children.length, "Apollo and PostgreSQL project inventories differ");
+    for (const p of children) {
+      const api = liveOrg.projects.find(item => item.project_id === p.nano);
+      for (const [field, count] of [["auth_configs", p.configs], ["connected_accounts", p.accounts]]) {
+        const stats = api?.decryption_counts?.[field];
+        check(stats?.total === count && stats.valid === count && stats.invalid === 0,
+          `Unverified ${field} in project ${p.nano}`);
+      }
+      const projectKeys = keys.filter(k => k.project === p.id);
+      check(api?.keys?.length === projectKeys.length, "Apollo and PostgreSQL key inventories differ");
+      for (const key of projectKeys) {
+        const record = api.keys.find(k => k.key_id === key.id);
+        check(record?.is_hash_valid === true && key.has_hash && (!key.deployed || record.key_hash === deployedHash) &&
+          typeof record.is_encrypted_key_valid === "boolean" &&
+          record.is_encrypted_key_valid === key.recoverable, `Unverified API key ${key.id}`);
+      }
+    }
+  }
+  check(projects.every(p => orgs.some(o => o.id === p.org)), "Active project in an archived organization");
+  check(projects.filter(p => p.configs || p.accounts).length <= 1,
+    "Multiple projects contain customer data; manual review required");
+  const deployed = keys.filter(k => k.deployed && k.member_valid);
+  check(deployed.length === 1, "Deployed key must resolve to exactly one active project and member");
+  const survivor = projects.find(p => p.id === deployed[0].project);
+  const keepOrg = orgs.find(o => o.id === survivor.org);
+  check(keepOrg.has_admin, "Organization behind the deployed key has no active administrator");
+  const keep = { org: keepOrg.nano, project: survivor.nano, keyId: deployed[0].id };
+  if (orgs.length === 1 && projects.length === 1) return { action: "already-normalized", keep };
+  check(orgs.length === 2 && projects.length === 2 && projects[0].org !== projects[1].org &&
+    projects.some(p => p.name === legacyProject) && projects.some(p => p.name === identifyProject),
+    "Unrecognized tenant structure; manual review required");
+
+  const source = projects.find(p => p.id !== survivor.id);
+  const org = orgs.find(o => o.id === source.org);
+  check(source.configs === 0 && source.accounts === 0, "Customer data belongs to a different project from the deployed key");
+  check(!keys.some(k => k.project === source.id), "Alternate project still has active API keys; confirm usage with Glean");
+  check(source.default_settings && org.plan === "HOBBY" && source.name === org.name + "_first_project",
+    "Alternate tenant has unexpected settings or identity");
+  const expectedAdmin = source.name === legacyProject ? "admin@localhost" : "admin@glean.com@test-composio.dev";
+  const members = await tx`
+    SELECT m.id, m.role, m."deletedAt", u.email = ${expectedAdmin} AS bootstrap_admin
+    FROM public.user_org_mapping m JOIN public.users u ON u.id = m."userId" WHERE m."orgId" = ${org.id}`;
+  check(members.length === 1 && members[0].bootstrap_admin && members[0].role === "ADMIN" && !members[0].deletedAt,
+    "Alternate organization has unexpected memberships");
+  const blockers = await occupiedReferences(tx, refs, {
+    orgs: org.id, projects: source.id, user_org_mapping: members[0].id,
+  });
+  check(blockers.length === 0, `Alternate tenant has dependent rows in ${blockers.join(", ")}`);
+  return { action: "archive-empty-tenant", keep, archive: {
+    org: org.nano, project: source.nano, membership: members[0].id,
+  } };
+}
+
+export async function migrate(env) {
+  const apply = env.MIGRATION_MODE === "apply";
+  check(apply || env.MIGRATION_MODE === "dry-run", "Invalid migration mode");
+  for (const key of ["APOLLO_URL", "DATABASE_URL", "ADMIN_TOKEN", "SIGNING_SECRET", "DEPLOYED_PROJECT_KEY"]) {
+    check(env[key], `Missing ${key}`);
+  }
+  check(!apply || /^[a-f0-9]{64}$/.test(env.EXPECTED_PLAN ?? ""), "Missing dry-run plan digest");
+  const snapshot = await diagnostics(env);
+  check(snapshot.keys?.org_api_key_encryption_key_fingerprint === sha256(env.SIGNING_SECRET),
+    "Signing secret differs from the one used by Apollo");
+  // Match Apollo's projectAPIKeySecurityProvider.sign without sending the deployed key to PostgreSQL.
+  const signingKey = createHash("sha256").update(env.SIGNING_SECRET).digest();
+  const deployedHash = createHmac("sha256", signingKey).update(env.DEPLOYED_PROJECT_KEY).digest("hex");
+  const sql = new SQL(env.DATABASE_URL, { max: 1 });
+  try {
+    return await sql.begin(apply ? "READ WRITE" : "ISOLATION LEVEL REPEATABLE READ READ ONLY", async tx => {
+      // An RLS-filtered inventory could make a populated tenant look empty.
+      await tx`SET LOCAL row_security = off`;
+      await tx`SET LOCAL lock_timeout = '3s'`;
+      await tx`SET LOCAL statement_timeout = '30s'`;
+      if (apply) {
+        await tx`LOCK TABLE public.orgs, public.projects, public.user_org_mapping IN SHARE ROW EXCLUSIVE MODE`;
+      }
+      const refs = await incomingReferences(tx);
+      for (const table of ["auth_configs", "connected_accounts", "project_api_keys"]) {
+        check(refs.some(r => r.fk && r.parent === "projects" && r.schema === "public" && r.child === table),
+          `Missing project foreign key on ${table}`);
+      }
+      if (apply) {
+        // Freeze dependent writes while checking emptiness and archiving the parent rows.
+        const relations = new Set(refs.map(r => r.relation));
+        relations.add("public.users");
+        relations.add("self_hosted.recoverable_project_api_keys");
+        await tx.unsafe(`LOCK TABLE ${[...relations].sort().join(", ")} IN SHARE MODE`);
+      }
+      const plan = await validate(tx, snapshot, deployedHash, refs);
+      const digest = sha256(JSON.stringify({ version: 1, plan }));
+      if (apply && plan.action !== "already-normalized") {
+        check(digest === env.EXPECTED_PLAN, "Live plan differs from reviewed dry-run");
+        const { org, project, membership } = plan.archive;
+        const updates = [
+          await tx`UPDATE public.user_org_mapping SET "deletedAt" = now(), "updatedAt" = now()
+                   WHERE id = ${membership} AND "deletedAt" IS NULL RETURNING id`,
+          await tx`UPDATE public.projects SET deleted = true, "updatedAt" = now()
+                   WHERE "nanoId" = ${project} AND NOT deleted RETURNING id`,
+          await tx`UPDATE public.orgs SET deleted = true, "updatedAt" = now()
+                   WHERE "nanoId" = ${org} AND NOT deleted RETURNING id`,
+        ];
+        check(updates.every(rows => rows.length === 1), "Archive did not match the expected rows");
+      }
+      return { mode: env.MIGRATION_MODE, plan, planDigest: digest };
+    });
+  } finally {
+    await sql.close();
+  }
+}
+
+export async function main() {
+  try {
+    console.log(JSON.stringify(await migrate(process.env)));
+  } catch (error) {
+    // Driver and HTTP errors can include credentials or payloads. Only emit our own messages.
+    console.error(JSON.stringify({ status: "manual-review", reason: error instanceof ValidationError
+      ? error.message : "Failed to read diagnostics or complete database transaction", code: error.code }));
+    process.exitCode = 1;
+  }
+}

@@ -115,6 +115,18 @@ apollo:
     maxProjectCount: null
     # -- Print tenant structure diagnostics on Apollo startup without requiring caps. Apollo only uses this when SELF_HOSTED=true.
     logDiagnostics: false
+    gleanMigration:
+      # -- Render a one-off Job to validate this Glean installation.
+      enabled: false
+      # -- Apply the reviewed plan after repeating validation against the live database.
+      apply: false
+      # -- SHA-256 plan identifier printed by a successful dry-run on this installation.
+      planDigest: ""
+      projectKeySecret:
+        # -- Secret holding the project key currently used by Glean. Defaults to secret.name.
+        name: ""
+        # -- Key in the Secret holding the deployed project key.
+        key: COMPOSIO_API_KEY
   podDisruptionBudget:
     # -- Enable a PodDisruptionBudget for Apollo.
     enabled: false
