@@ -317,6 +317,50 @@ tests:
           path: data.SEARCH_RERANK_DEADLINE_MS
           value: "999000"
 
+  - it: leaves unconfigured rerankers to their feature flags and provider defaults
+    set:
+      apollo.search.enabled: true
+    asserts:
+      - notExists: {path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK}
+      - notExists: {path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK}
+      - notExists: {path: data.RERANKER_MODEL}
+      - notExists: {path: data.RERANKER_OPENAI_COMPAT_BASE_URL}
+
+  - it: passes independent model lists and the configured gateway to Apollo
+    set:
+      apollo.search.enabled: true
+      apollo.search.reranker.planModels: "bedrock > amazon.nova-lite-v1:0"
+      apollo.search.reranker.toolModels:
+        - model: "openai > gpt-5-mini"
+          providerOptions:
+            openai:
+              reasoningEffort: low
+        - "gemini > gemini-3.5-flash-lite"
+      apollo.search.reranker.openaiCompatBaseUrl: "https://gateway.example/v1"
+    asserts:
+      - equal: {path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK, value: "bedrock > amazon.nova-lite-v1:0"}
+      - equal:
+          path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
+          value: '[{"model":"openai > gpt-5-mini","providerOptions":{"openai":{"reasoningEffort":"low"}}},"gemini > gemini-3.5-flash-lite"]'
+      - equal: {path: data.RERANKER_OPENAI_COMPAT_BASE_URL, value: "https://gateway.example/v1"}
+      - notExists: {path: data.RERANKER_MODEL}
+
+  - it: allows a tool override while plan selection follows its flag
+    set:
+      apollo.search.enabled: true
+      apollo.search.reranker.toolModels: "openai > gpt-5.2"
+    asserts:
+      - equal: {path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK, value: "openai > gpt-5.2"}
+      - notExists: {path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK}
+
+  - it: explains how to migrate an old model override before rollout
+    set:
+      apollo.search.enabled: true
+      apollo.search.reranker.model: "openai:gpt-5.2"
+    asserts:
+      - failedTemplate:
+          errorMessage: "migrate apollo.search.reranker.model to planModels and toolModels using 'provider > model', or remove it to use Apollo's feature flags and defaults"
+
   - it: should configure search settings when enabled
     set:
       weaviate.enabled: true
