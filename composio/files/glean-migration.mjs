@@ -5,6 +5,29 @@ import { SQL } from "bun";
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const legacyProject = "admin_workspace_first_project";
 const identifyProject = "admin@glean.com_workspace_first_project";
+const generatedEmailSuffix = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}@composio\.dev$/;
+
+function hasBootstrapSettings(project, org) {
+  if (!project.default_settings) return false;
+  if (project.email !== null) {
+    const prefix = project.name + "-";
+    if (!project.email.startsWith(prefix) || !generatedEmailSuffix.test(project.email.slice(prefix.length))) return false;
+  }
+  const config = project.config;
+  if (!config || typeof config !== "object" || Array.isArray(config)) return false;
+  const defaults = {
+    is2FAEnabled: true,
+    maskSecretKeysInConnectedAccounts: true,
+    logVisibilitySetting: "show_all",
+    isComposioLinkEnabledForManagedAuth: false,
+    tempSignedUrlFileExpiryInSeconds: 3600,
+    requireMcpApiKey: org.default_mcp_key,
+  };
+  if (!Object.entries(config).every(([key, value]) => Object.hasOwn(defaults, key) && value === defaults[key])) return false;
+  // Older bootstraps used the database's V2 default and omitted the MCP setting.
+  return project.webhook_version === org.default_webhook_version ||
+    (project.webhook_version === "V2" && !Object.hasOwn(config, "requireMcpApiKey"));
+}
 
 function check(condition, message) {
   if (!condition) throw new ValidationError(message);
@@ -77,15 +100,17 @@ async function occupiedReferences(tx, refs, ids) {
 async function validate(tx, snapshot, deployedHash, refs) {
   const orgs = await tx`
     SELECT o.id, o."nanoId" AS nano, o.name, o.plan,
+           -- Match the org creation cutoffs in Glean Apollo's getOrgBasedDefaults.
+           CASE WHEN o."createdAt" >= TIMESTAMP '2025-02-15' THEN 'V3' ELSE 'V2' END AS default_webhook_version,
+           o."createdAt" >= TIMESTAMP '2026-03-05' AS default_mcp_key,
            EXISTS (SELECT 1 FROM public.user_org_mapping m JOIN public.users u ON u.id = m."userId"
                    WHERE m."orgId" = o.id AND m.role = 'ADMIN'
                      AND m."deletedAt" IS NULL AND u."deletedAt" IS NULL) AS has_admin
     FROM public.orgs o WHERE NOT o.deleted ORDER BY o."nanoId"`;
   const projects = await tx`
-    SELECT p.id, p."nanoId" AS nano, p."orgId" AS org, p.name,
+    SELECT p.id, p."nanoId" AS nano, p."orgId" AS org, p.name, p.email, p.config, p."webhookVersion" AS webhook_version,
            p."webhookURL" IS NULL AND p."eventWebhookURL" IS NULL AND p."triggersEnabled"
-             AND p.type = 'DEVELOPER' AND p.config::jsonb <@
-             '{"is2FAEnabled":true,"maskSecretKeysInConnectedAccounts":true,"logVisibilitySetting":"show_all","isComposioLinkEnabledForManagedAuth":false,"tempSignedUrlFileExpiryInSeconds":3600}'::jsonb AS default_settings,
+             AND p.type = 'DEVELOPER' AS default_settings,
            (SELECT count(*)::int FROM public.auth_configs a
               WHERE a."projectId" = p.id AND NOT a.deleted) AS configs,
            (SELECT count(*)::int FROM public.connected_accounts a
@@ -151,7 +176,7 @@ async function validate(tx, snapshot, deployedHash, refs) {
   const org = orgs.find(o => o.id === source.org);
   check(source.configs === 0 && source.accounts === 0, "Customer data belongs to a different project from the deployed key");
   check(!keys.some(k => k.project === source.id), "Alternate project still has active API keys; confirm usage with Glean");
-  check(source.default_settings && org.plan === "HOBBY" && source.name === org.name + "_first_project",
+  check(hasBootstrapSettings(source, org) && org.plan === "HOBBY" && source.name === org.name + "_first_project",
     "Alternate tenant has unexpected settings or identity");
   const expectedAdmin = source.name === legacyProject ? "admin@localhost" : "admin@glean.com@test-composio.dev";
   const members = await tx`

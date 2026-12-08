@@ -18,9 +18,9 @@ beforeAll(async () => {
   await admin.unsafe("CREATE DATABASE " + dbName);
   await db.unsafe(`
     CREATE SCHEMA self_hosted;
-    CREATE TABLE orgs (id text PRIMARY KEY, "nanoId" text UNIQUE, name text, plan text DEFAULT 'HOBBY', deleted boolean DEFAULT false, "updatedAt" timestamp);
+    CREATE TABLE orgs (id text PRIMARY KEY, "nanoId" text UNIQUE, name text, plan text DEFAULT 'HOBBY', deleted boolean DEFAULT false, "createdAt" timestamp DEFAULT now(), "updatedAt" timestamp);
     CREATE TABLE projects (id text PRIMARY KEY, "nanoId" text UNIQUE, "orgId" text REFERENCES orgs, name text, deleted boolean DEFAULT false,
-      "updatedAt" timestamp, "webhookURL" text, "eventWebhookURL" text, "triggersEnabled" boolean DEFAULT true, type text DEFAULT 'DEVELOPER', config jsonb DEFAULT '{}');
+      "updatedAt" timestamp, email text, "webhookVersion" text DEFAULT 'V2', "webhookURL" text, "eventWebhookURL" text, "triggersEnabled" boolean DEFAULT true, type text DEFAULT 'DEVELOPER', config jsonb DEFAULT '{}');
     CREATE TABLE users (id text PRIMARY KEY, email text, "deletedAt" timestamp);
     CREATE TABLE user_org_mapping (id text PRIMARY KEY, "orgId" text REFERENCES orgs, "userId" text REFERENCES users, role text DEFAULT 'ADMIN', "deletedAt" timestamp, "updatedAt" timestamp);
     CREATE TABLE project_api_keys (id text PRIMARY KEY, "projectId" text REFERENCES projects, "orgMemberId" text REFERENCES users, "hashedKey" text, deleted boolean DEFAULT false, "deletedAt" timestamp);
@@ -115,6 +115,48 @@ test("a key hash mismatch between live Apollo and the database blocks approval",
   snapshot.organisations[0].projects[0].keys[0].key_hash = "different";
   await expect(migrate(env)).rejects.toThrow("Unverified API key");
 });
+
+// Apollo generates the project email from its name and a v4 UUID, and selects
+// webhook and MCP defaults by the organization's UTC creation date.
+const generatedEmail = "admin@glean.com_workspace_first_project-837b2304-f188-4ee4-aefe-826d3c73f8a1@composio.dev";
+const bootstrapConfigs = [
+  ["2025-02-14 23:59:59", "V2", false],
+  ["2025-02-15 00:00:00", "V3", false],
+  ["2026-03-04 23:59:59", "V3", false],
+  ["2026-03-05 00:00:00", "V3", true],
+];
+for (const [createdAt, version, requireMcpApiKey] of bootstrapConfigs) {
+  test(`accepts Apollo defaults for an organization created at ${createdAt}`, async () => {
+    await db`UPDATE orgs SET "createdAt" = ${createdAt}::timestamp WHERE id = 'o2'`;
+    await db`UPDATE projects SET email = ${generatedEmail}, "webhookVersion" = ${version},
+             config = jsonb_build_object('requireMcpApiKey', ${requireMcpApiKey}::boolean) WHERE id = 'p2'`;
+    const { plan, planDigest } = await migrate(env);
+    expect(plan.archive.project).toBe("pr_duplicate");
+    await apply(planDigest);
+    expect(await db`SELECT id FROM projects WHERE NOT deleted`).toEqual([{ id: "p1" }]);
+  });
+}
+
+const changedSettings = [
+  ["custom email", "contact@example.invalid", "V3", true],
+  ["email generated for a different project", generatedEmail.replace("admin@glean.com", "admin"), "V3", true],
+  ["legacy webhook format", generatedEmail, "V1", true],
+  ["webhook format inconsistent with current bootstrap", generatedEmail, "V2", true],
+  ["nondefault MCP setting", generatedEmail, "V3", false],
+];
+for (const [label, email, version, requireMcpApiKey] of changedSettings) {
+  test(`holds an alternate project with ${label} for review, including after approval`, async () => {
+    const { planDigest } = await migrate(env);
+    await db`UPDATE orgs SET "createdAt" = '2026-03-05' WHERE id = 'o2'`;
+    await db`UPDATE projects SET email = ${email}, "webhookVersion" = ${version},
+             config = jsonb_build_object('requireMcpApiKey', ${requireMcpApiKey}::boolean) WHERE id = 'p2'`;
+    await expect(migrate(env)).rejects.toThrow("unexpected settings");
+    await expect(apply(planDigest)).rejects.toThrow("unexpected settings");
+    expect(await db`SELECT deleted FROM orgs WHERE id = 'o2'`).toEqual([{ deleted: false }]);
+    expect(await db`SELECT deleted FROM projects WHERE id = 'p2'`).toEqual([{ deleted: false }]);
+    expect(await db`SELECT "deletedAt" FROM user_org_mapping WHERE id = 'm2'`).toEqual([{ deletedAt: null }]);
+  });
+}
 test("the deployed key on an empty project cannot hide data on the other one", async () => {
   await db`UPDATE auth_configs SET "projectId" = 'p2'`;
   snapshot.organisations[0].projects[0].decryption_counts.auth_configs = counts(0);
