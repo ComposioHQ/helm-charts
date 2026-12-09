@@ -68,6 +68,7 @@ beforeEach(async () => {
 });
 
 const apply = planDigest => migrate({ ...env, MIGRATION_MODE: "apply", EXPECTED_PLAN: planDigest });
+const singleOrg = (overrides = {}) => migrate({ ...env, MIGRATION_STRATEGY: "single-org-by-api-key", ...overrides });
 async function addAlternateKey() {
   const alternateHash = createHmac("sha256", fingerprint).update("fixture-alternate-key").digest("hex");
   await db`INSERT INTO project_api_keys(id,"projectId","orgMemberId","hashedKey") VALUES ('k2','p2','u2',${alternateHash})`;
@@ -223,4 +224,55 @@ test("invalid approval and late write failures leave all three rows untouched", 
   } finally {
     await db`ALTER TABLE orgs DROP CONSTRAINT injected_failure`;
   }
+});
+
+test("single-org selection rejects missing, revoked, ambiguous and incorrectly routed keys", async () => {
+  await expect(singleOrg({ DEPLOYED_PROJECT_KEY: "" })).rejects.toThrow("Missing DEPLOYED_PROJECT_KEY");
+  await expect(singleOrg({ DEPLOYED_PROJECT_KEY: "unknown" })).rejects.toThrow("exactly one active");
+  await addAlternateKey();
+  await expect(singleOrg({ DEPLOYED_PROJECT_KEY: "fixture-alternate-key" })).rejects.toThrow("other than the one selected");
+  await db`UPDATE project_api_keys SET "deletedAt" = now() WHERE id = 'k2'`;
+  snapshot.organisations[1].projects[0].keys = [];
+  await expect(singleOrg({ DEPLOYED_PROJECT_KEY: "fixture-alternate-key" })).rejects.toThrow("exactly one active");
+  await db`UPDATE project_api_keys SET "deletedAt" = NULL, "hashedKey" = ${hash} WHERE id = 'k2'`;
+  snapshot.organisations[1].projects[0].keys = [{ ...snapshot.organisations[0].projects[0].keys[0], key_id: "k2" }];
+  await expect(singleOrg()).rejects.toThrow("exactly one active");
+});
+
+test("each supplied key selects its own organization in a read-only preview", async () => {
+  await addAlternateKey();
+  await db`DELETE FROM auth_configs`;
+  snapshot.organisations[0].projects[0].decryption_counts.auth_configs = counts(0);
+  await db`UPDATE projects SET name = 'custom' WHERE id = 'p2'`;
+  await db`INSERT INTO orgs(id,"nanoId",name) VALUES ('o3','ok_third','third')`;
+  snapshot.organisations.push({ org_id: "ok_third", projects: [] });
+  const first = await singleOrg();
+  const second = await singleOrg({ DEPLOYED_PROJECT_KEY: "fixture-alternate-key" });
+  expect(first.plan.keep).toEqual({ org: "ok_live", project: "pr_live", keyId: "k1" });
+  expect(first.plan.otherOrgs).toEqual([
+    { org: "ok_duplicate", projects: [{ project: "pr_duplicate", keyIds: ["k2"] }] },
+    { org: "ok_third", projects: [] },
+  ]);
+  expect(second.plan.keep).toEqual({ org: "ok_duplicate", project: "pr_duplicate", keyId: "k2" });
+  expect(first.planDigest).not.toBe(second.planDigest);
+  await expect(singleOrg({ MIGRATION_MODE: "apply", EXPECTED_PLAN: first.planDigest })).rejects.toThrow("read-only");
+  expect(await db`SELECT id FROM orgs WHERE NOT deleted ORDER BY id`).toEqual([{ id: "o1" }, { id: "o2" }, { id: "o3" }]);
+});
+
+test("a single active organization can keep multiple projects and the data in a sibling project", async () => {
+  await db`UPDATE projects SET "orgId" = 'o1' WHERE id = 'p2'`;
+  await db`UPDATE orgs SET deleted = true WHERE id = 'o2'`;
+  await db`UPDATE user_org_mapping SET "deletedAt" = now() WHERE "orgId" = 'o2'`;
+  await db`UPDATE auth_configs SET "projectId" = 'p2'`;
+  const other = snapshot.organisations.pop().projects[0];
+  snapshot.organisations[0].projects.push(other);
+  snapshot.organisations[0].projects[0].decryption_counts.auth_configs = counts(0);
+  other.decryption_counts.auth_configs = counts(1);
+  const { plan, planDigest } = await singleOrg();
+  expect(plan).toEqual({ action: "already-single-org", keep: { org: "ok_live", project: "pr_live", keyId: "k1" } });
+  expect((await singleOrg({ MIGRATION_MODE: "apply", EXPECTED_PLAN: planDigest })).plan).toEqual(plan);
+  expect(await db`SELECT id FROM projects WHERE NOT deleted ORDER BY id`).toEqual([{ id: "p1" }, { id: "p2" }]);
+  await db`INSERT INTO connected_accounts("projectId") VALUES ('p1')`;
+  snapshot.organisations[0].projects[0].decryption_counts.connected_accounts = counts(1);
+  await expect(singleOrg()).rejects.toThrow("Multiple projects contain customer data");
 });

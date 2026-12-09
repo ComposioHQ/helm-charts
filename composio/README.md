@@ -475,9 +475,33 @@ kubectl logs -n composio -f job/composio-gln-check
 ```
 
 A dry-run uses a read-only PostgreSQL transaction. The report identifies the project
-behind the deployed key, checks live credential decryption and prints the project IDs,
-key IDs and credential counts. The `keep` field identifies the project behind the
-deployed key. There are three successful results.
+behind the supplied key, checks live credential decryption and prints the project IDs,
+key IDs and credential counts. The `keep` field identifies its organization, project
+and key ID.
+
+To select the one organization to keep using a specific project API key, use this
+validation configuration with the same render and run commands.
+
+```yaml
+apollo:
+  singleTenant:
+    gleanMigration:
+      enabled: true
+      strategy: single-org-by-api-key
+      projectKeySecret:
+        name: glean-client-credentials
+        key: COMPOSIO_API_KEY
+```
+
+The Secret entry must contain an active project API key whose owner is an active
+member of the selected organization. The Job reports `already-single-org` if only
+that organization is active, including when it has multiple projects. Otherwise the
+read-only `select-single-org` preview reports the selected organization in `keep.org`
+and lists the other organizations, projects and key IDs in `otherOrgs`. An unknown
+or revoked key, data outside the selected organization, or customer data in two
+projects requires manual review.
+
+The default `historical-pair` strategy has three successful results.
 
 - `already-normalized` means the installation has one organization and one project.
 - `keep-existing-projects` means the alternate project in the historical legacy/identify

@@ -1,9 +1,12 @@
-{{- $defaults := dict "enabled" false "apply" false "planDigest" "" "projectKeySecret" (dict "name" "" "key" "COMPOSIO_API_KEY") }}
+{{- $defaults := dict "enabled" false "apply" false "strategy" "historical-pair" "planDigest" "" "projectKeySecret" (dict "name" "" "key" "COMPOSIO_API_KEY") }}
 {{- $migration := mergeOverwrite $defaults ((.Values.apollo.singleTenant | default dict).gleanMigration | default dict) }}
 {{- if not (and (kindIs "bool" $migration.enabled) (kindIs "bool" $migration.apply)) }}
 {{- fail "gleanMigration.enabled and gleanMigration.apply must be booleans" }}
 {{- end }}
 {{- if $migration.enabled }}
+{{- if not (has $migration.strategy (list "historical-pair" "single-org-by-api-key")) }}
+{{- fail "gleanMigration.strategy must be historical-pair or single-org-by-api-key" }}
+{{- end }}
 {{- if and $migration.apply (not (regexMatch "^[a-f0-9]{64}$" $migration.planDigest)) }}
 {{- fail "gleanMigration.apply requires the planDigest printed by a successful dry-run" }}
 {{- end }}
@@ -89,6 +92,8 @@ spec:
                 secretKeyRef:
                   name: {{ default $core $migration.projectKeySecret.name | quote }}
                   key: {{ required "gleanMigration.projectKeySecret.key is required" $migration.projectKeySecret.key | quote }}
+            - name: MIGRATION_STRATEGY
+              value: {{ $migration.strategy | quote }}
           {{- if .Values.databaseTls.enabled }}
           volumeMounts:
             {{- include "composio.databaseTlsMount" . | nindent 12 }}

@@ -97,7 +97,7 @@ async function occupiedReferences(tx, refs, ids) {
   return [...new Set(blockers)];
 }
 
-async function validate(tx, snapshot, deployedHash, refs) {
+async function validate(tx, snapshot, deployedHash, refs, strategy) {
   const orgs = await tx`
     SELECT o.id, o."nanoId" AS nano, o.name, o.plan,
            -- Match the org creation cutoffs in Glean Apollo's getOrgBasedDefaults.
@@ -161,12 +161,24 @@ async function validate(tx, snapshot, deployedHash, refs) {
   check(projects.every(p => orgs.some(o => o.id === p.org)), "Active project in an archived organization");
   check(projects.filter(p => p.configs || p.accounts).length <= 1,
     "Multiple projects contain customer data; manual review required");
-  const deployed = keys.filter(k => k.deployed && k.member_valid);
-  check(deployed.length === 1, "Deployed key must resolve to exactly one active project and member");
+  const deployed = keys.filter(k => k.deployed);
+  check(deployed.length === 1 && deployed[0].member_valid, "Deployed key must resolve to exactly one active project and member");
   const survivor = projects.find(p => p.id === deployed[0].project);
   const keepOrg = orgs.find(o => o.id === survivor.org);
   check(keepOrg.has_admin, "Organization behind the deployed key has no active administrator");
   const keep = { org: keepOrg.nano, project: survivor.nano, keyId: deployed[0].id };
+  if (strategy === "single-org-by-api-key") {
+    check(projects.every(p => p.org === keepOrg.id || (p.configs === 0 && p.accounts === 0)),
+      "Customer data belongs to an organization other than the one selected by the API key");
+    if (orgs.length === 1) return { action: "already-single-org", keep };
+    return {
+      action: "select-single-org", keep,
+      otherOrgs: orgs.filter(o => o.id !== keepOrg.id).map(o => ({
+        org: o.nano,
+        projects: summary.filter(p => p.org === o.nano).map(p => ({ project: p.project, keyIds: p.keys.map(k => k.id) })),
+      })),
+    };
+  }
   if (orgs.length === 1 && projects.length === 1) return { action: "already-normalized", keep };
   check(orgs.length === 2 && projects.length === 2 && projects[0].org !== projects[1].org &&
     projects.some(p => p.name === legacyProject) && projects.some(p => p.name === identifyProject),
@@ -196,6 +208,8 @@ async function validate(tx, snapshot, deployedHash, refs) {
 }
 
 export async function migrate(env) {
+  const strategy = env.MIGRATION_STRATEGY ?? "historical-pair";
+  check(["historical-pair", "single-org-by-api-key"].includes(strategy), "Invalid migration strategy");
   const apply = env.MIGRATION_MODE === "apply";
   check(apply || env.MIGRATION_MODE === "dry-run", "Invalid migration mode");
   for (const key of ["APOLLO_URL", "DATABASE_URL", "ADMIN_TOKEN", "SIGNING_SECRET", "DEPLOYED_PROJECT_KEY"]) {
@@ -230,9 +244,10 @@ export async function migrate(env) {
         relations.add("self_hosted.recoverable_project_api_keys");
         await tx.unsafe(`LOCK TABLE ${[...relations].sort().join(", ")} IN SHARE MODE`);
       }
-      const plan = await validate(tx, snapshot, deployedHash, refs);
-      const digest = sha256(JSON.stringify({ version: 1, plan }));
-      if (apply && plan.action !== "already-normalized") {
+      const plan = await validate(tx, snapshot, deployedHash, refs, strategy);
+      check(!apply || plan.action !== "select-single-org", "The selected organization plan is read-only");
+      const digest = sha256(JSON.stringify(strategy === "historical-pair" ? { version: 1, plan } : { version: 1, strategy, plan }));
+      if (apply && plan.action !== "already-normalized" && plan.action !== "already-single-org") {
         check(digest === env.EXPECTED_PLAN, "Live plan differs from reviewed dry-run");
       }
       if (apply && plan.action === "archive-empty-tenant") {
