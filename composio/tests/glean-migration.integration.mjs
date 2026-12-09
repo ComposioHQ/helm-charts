@@ -68,6 +68,14 @@ beforeEach(async () => {
 });
 
 const apply = planDigest => migrate({ ...env, MIGRATION_MODE: "apply", EXPECTED_PLAN: planDigest });
+async function addAlternateKey() {
+  const alternateHash = createHmac("sha256", fingerprint).update("fixture-alternate-key").digest("hex");
+  await db`INSERT INTO project_api_keys(id,"projectId","orgMemberId","hashedKey") VALUES ('k2','p2','u2',${alternateHash})`;
+  snapshot.organisations[1].projects[0].keys.push({
+    key_id: "k2", key_hash: alternateHash, is_hash_valid: true, is_encrypted_key_valid: false,
+  });
+}
+
 test("dry-run, approved apply, and repeat apply preserve the live tenant and its key", async () => {
   const { plan, planDigest } = await migrate(env);
   expect(plan.archive.project).toBe("pr_duplicate");
@@ -81,18 +89,50 @@ test("dry-run, approved apply, and repeat apply preserve the live tenant and its
   expect((await apply(planDigest)).plan.action).toBe("already-normalized");
 });
 test("both projects hold data, including data created after dry-run", async () => {
+  await addAlternateKey();
   const { planDigest } = await migrate(env);
   await db`INSERT INTO connected_accounts("projectId") VALUES ('p2')`;
   snapshot.organisations[1].projects[0].decryption_counts.connected_accounts = counts(1);
   await expect(apply(planDigest)).rejects.toThrow("Multiple projects contain customer data");
   expect((await db`SELECT id FROM projects WHERE NOT deleted`).length).toBe(2);
 });
-test("alternate active keys, other resources and org credentials block archiving", async () => {
-  await db`INSERT INTO project_api_keys(id,"projectId","orgMemberId","hashedKey") VALUES ('k2','p2','u2','spare')`;
-  snapshot.organisations[1].projects[0].keys.push({ key_id: "k2", is_hash_valid: true, is_encrypted_key_valid: false });
-  await expect(migrate(env)).rejects.toThrow("active API keys");
+test("dry-run and repeat apply keep a keyed alternate with no auth configs or connected accounts", async () => {
+  await addAlternateKey();
+  const { plan, planDigest } = await migrate(env);
+  expect(plan).toEqual({
+    action: "keep-existing-projects",
+    keep: { org: "ok_live", project: "pr_live", keyId: "k1" },
+    alternate: { org: "ok_duplicate", project: "pr_duplicate" },
+  });
+  expect((await apply(planDigest)).plan).toEqual(plan);
+  expect((await apply(planDigest)).plan).toEqual(plan);
+  expect(await db`SELECT id FROM projects WHERE NOT deleted ORDER BY id`).toEqual([{ id: "p1" }, { id: "p2" }]);
+  expect(await db`SELECT id FROM orgs WHERE NOT deleted ORDER BY id`).toEqual([{ id: "o1" }, { id: "o2" }]);
+  expect(await db`SELECT id FROM user_org_mapping WHERE "deletedAt" IS NULL ORDER BY id`).toEqual([{ id: "m1" }, { id: "m2" }]);
+  expect(await db`SELECT id FROM project_api_keys WHERE NOT deleted AND "deletedAt" IS NULL ORDER BY id`).toEqual([{ id: "k1" }, { id: "k2" }]);
+  expect(await db`SELECT "projectId" FROM auth_configs`).toEqual([{ projectId: "p1" }]);
+  await expect(migrate({ ...env, DEPLOYED_PROJECT_KEY: "fixture-alternate-key" })).rejects.toThrow("Customer data belongs to a different project");
+});
+test("either project's key passes when both keyed projects have zero customer data", async () => {
+  await addAlternateKey();
+  await db`DELETE FROM auth_configs`;
+  snapshot.organisations[0].projects[0].decryption_counts.auth_configs = counts(0);
+  for (const key of [env.DEPLOYED_PROJECT_KEY, "fixture-alternate-key"]) {
+    expect((await migrate({ ...env, DEPLOYED_PROJECT_KEY: key })).plan.action).toBe("keep-existing-projects");
+  }
+});
+test("adding or revoking the alternate key invalidates approval for the previous plan", async () => {
+  const archive = await migrate(env);
+  await addAlternateKey();
+  await expect(apply(archive.planDigest)).rejects.toThrow("differs from reviewed dry-run");
+  const retain = await migrate(env);
   await db`UPDATE project_api_keys SET "deletedAt" = now() WHERE id = 'k2'`;
   snapshot.organisations[1].projects[0].keys.pop();
+  await expect(apply(retain.planDigest)).rejects.toThrow("differs from reviewed dry-run");
+  expect((await migrate(env)).plan.action).toBe("archive-empty-tenant");
+  expect((await db`SELECT id FROM projects WHERE NOT deleted`).length).toBe(2);
+});
+test("other resources and org credentials block archiving a keyless project", async () => {
   await db`INSERT INTO mcp_servers VALUES ('p2')`;
   await db`INSERT INTO org_api_keys VALUES ('m2')`;
   await expect(migrate(env)).rejects.toThrow("public.mcp_servers, public.org_api_keys");

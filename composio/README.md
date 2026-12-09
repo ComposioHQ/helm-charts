@@ -476,15 +476,22 @@ kubectl logs -n composio -f job/composio-gln-check
 
 A dry-run uses a read-only PostgreSQL transaction. The report identifies the project
 behind the deployed key, checks live credential decryption and prints the project IDs,
-key IDs and credential counts. A successful result is either `already-normalized`
-or `archive-empty-tenant`. Review the `keep` and `archive` IDs for that installation.
+key IDs and credential counts. The `keep` field identifies the project behind the
+deployed key. There are three successful results.
 
-The archive action handles the historical legacy/identify project pair. It soft-deletes
-the empty alternate project, organization and administrator membership in one transaction.
-An alternate project with a live key, dependent records or customized settings requires
-manual review. Two projects with customer data always require manual review. Zero auth
-configs and connected accounts are valid for Glean-managed auth. A legacy hash-only key
-can authenticate even when it has no recoverable ciphertext.
+- `already-normalized` means the installation has one organization and one project.
+- `keep-existing-projects` means the alternate project in the historical legacy/identify
+  pair has an active key and zero active auth configs and connected accounts. Both
+  projects and their keys stay active. The dry-run completes the check.
+- `archive-empty-tenant` identifies an empty alternate with no active key. Review the
+  `keep` and `archive` IDs before approving the soft deletion of the alternate project,
+  organization and administrator membership. Dependent records or customized settings
+  on an archive candidate require manual review.
+
+Auth configs and connected accounts must belong to the project behind the deployed
+key. Data in both projects requires manual review. Zero auth configs and connected
+accounts are valid for Glean-managed auth. A legacy hash-only key can authenticate
+even when it has no recoverable ciphertext.
 
 For an approved archive, schedule a quiet window for tenant writes. Apply takes short
 database locks and repeats validation. Create a separate `glean-apply.yaml` using the

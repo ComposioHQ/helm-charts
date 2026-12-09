@@ -175,7 +175,9 @@ async function validate(tx, snapshot, deployedHash, refs) {
   const source = projects.find(p => p.id !== survivor.id);
   const org = orgs.find(o => o.id === source.org);
   check(source.configs === 0 && source.accounts === 0, "Customer data belongs to a different project from the deployed key");
-  check(!keys.some(k => k.project === source.id), "Alternate project still has active API keys; confirm usage with Glean");
+  if (keys.some(k => k.project === source.id)) {
+    return { action: "keep-existing-projects", keep, alternate: { org: org.nano, project: source.nano } };
+  }
   check(hasBootstrapSettings(source, org) && org.plan === "HOBBY" && source.name === org.name + "_first_project",
     "Alternate tenant has unexpected settings or identity");
   const expectedAdmin = source.name === legacyProject ? "admin@localhost" : "admin@glean.com@test-composio.dev";
@@ -232,6 +234,8 @@ export async function migrate(env) {
       const digest = sha256(JSON.stringify({ version: 1, plan }));
       if (apply && plan.action !== "already-normalized") {
         check(digest === env.EXPECTED_PLAN, "Live plan differs from reviewed dry-run");
+      }
+      if (apply && plan.action === "archive-empty-tenant") {
         const { org, project, membership } = plan.archive;
         const updates = [
           await tx`UPDATE public.user_org_mapping SET "deletedAt" = now(), "updatedAt" = now()
