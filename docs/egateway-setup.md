@@ -15,8 +15,8 @@ rest of the Composio stack:
 
 The gateway talks to the in-cluster Composio backend (`<release>-apollo:9900`) by default.
 
-> **Images:** the chart pins `composio-self-host/egateway-{admin,proxy,migrate}` to `8e227823e8ff45c9100f3665c9ea6f37952ab7db`
-> (from composio-enterprise#1970, not yet merged). Later images come from
+> **Images:** See `egateway.{admin,proxy,migrate}.image.tag` in [the chart defaults](https://github.com/ComposioHQ/helm-charts/blob/release-stable/composio/values.yaml)
+> for the pinned composio-enterprise revision. The three images are published by
 > `publish-self-host-images.yml` in composio-enterprise. They are built from
 > `apps/admin/Dockerfile`, `apps/proxy/Dockerfile` and `packages/db/Dockerfile`, and all
 > three run as the non-root user `1001` (`egateway.podSecurityContext`).
