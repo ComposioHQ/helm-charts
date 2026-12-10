@@ -168,7 +168,7 @@ data:
   {{- end }}
   {{- end }}
   {{- with $reranker.openaiCompatBaseUrl }}
-  SEARCH_RERANK_OPENAI_BASE_URL: {{ . | quote }}
+  TOOL_SEARCH_RERANK_OPENAI_BASE_URL: {{ . | quote }}
   {{- end }}
   {{- end }}
   {{- with .Values.apollo.languageModelsInvokeLlm }}

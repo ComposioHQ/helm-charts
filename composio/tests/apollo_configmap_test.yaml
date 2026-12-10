@@ -368,7 +368,7 @@ tests:
       - notExists:
           path: data.RERANKER_OPENAI_COMPAT_BASE_URL
       - notExists:
-          path: data.SEARCH_RERANK_OPENAI_BASE_URL
+          path: data.TOOL_SEARCH_RERANK_OPENAI_BASE_URL
 
   - it: should let each rerank list be set on its own
     set:
@@ -401,13 +401,13 @@ tests:
           path: data.LANGUAGE_MODELS_INVOKE_LLM
           value: "openai > gpt-6-luna"
 
-  - it: should keep the model and separate search gateway from an unchanged 0.2.240 configuration
+  - it: should keep the model and dedicated tool search gateway from an unchanged 0.2.240 configuration
     set:
       apollo.search.enabled: true
       apollo.search.reranker.model: openai:gpt-5-mini
       apollo.search.reranker.openaiCompatBaseUrl: https://search.example/v1
     asserts:
-      - equal: {path: data.SEARCH_RERANK_OPENAI_BASE_URL, value: "https://search.example/v1"}
+      - equal: {path: data.TOOL_SEARCH_RERANK_OPENAI_BASE_URL, value: "https://search.example/v1"}
       - notExists: {path: data.RERANKER_OPENAI_COMPAT_BASE_URL}
       - equal: {path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK, value: "openai > gpt-5-mini"}
       - equal: {path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK, value: "openai > gpt-5-mini"}
