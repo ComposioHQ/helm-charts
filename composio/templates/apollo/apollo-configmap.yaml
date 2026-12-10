@@ -149,11 +149,26 @@ data:
   UNIFIED_VECTOR_STORE_INDEX_TOOL: {{ .Values.apollo.search.unified.indexTool | default "ToolData" | quote }}
   UNIFIED_VECTOR_STORE_INDEX_PLAN: {{ .Values.apollo.search.unified.indexPlan | default "UsecasePlans" | quote }}
   {{- end }}
-  {{- with .Values.apollo.languageModelsPlanSearchRerank }}
-  LANGUAGE_MODELS_PLAN_SEARCH_RERANK: {{ . | quote }}
+  {{- $reranker := .Values.apollo.search.reranker | default dict }}
+  {{- $legacyModel := $reranker.model | default "" }}
+  {{- range .Values.apollo.env }}
+  {{- if eq .name "RERANKER_MODEL" }}
+  {{- $legacyModel = .value | default "" }}
   {{- end }}
-  {{- with .Values.apollo.languageModelsToolSearchRerank }}
-  LANGUAGE_MODELS_TOOL_SEARCH_RERANK: {{ . | quote }}
+  {{- end }}
+  {{- $inherited := "openai > gpt-6-luna" }}
+  {{- if $legacyModel }}
+  {{- $inherited = include "composio.legacySearchReranker" (trim $legacyModel) | default $inherited }}
+  {{- end }}
+  {{- range $env, $override := dict "LANGUAGE_MODELS_PLAN_SEARCH_RERANK" .Values.apollo.languageModelsPlanSearchRerank "LANGUAGE_MODELS_TOOL_SEARCH_RERANK" .Values.apollo.languageModelsToolSearchRerank }}
+  {{- if eq $override nil }}
+  {{ $env }}: {{ $inherited | quote }}
+  {{- else if $override }}
+  {{ $env }}: {{ $override | quote }}
+  {{- end }}
+  {{- end }}
+  {{- with $reranker.openaiCompatBaseUrl }}
+  SEARCH_RERANK_OPENAI_BASE_URL: {{ . | quote }}
   {{- end }}
   {{- end }}
   {{- with .Values.apollo.languageModelsInvokeLlm }}

@@ -367,6 +367,8 @@ tests:
           path: data.RERANKER_MODEL
       - notExists:
           path: data.RERANKER_OPENAI_COMPAT_BASE_URL
+      - notExists:
+          path: data.SEARCH_RERANK_OPENAI_BASE_URL
 
   - it: should let each rerank list be set on its own
     set:
@@ -398,6 +400,38 @@ tests:
       - equal:
           path: data.LANGUAGE_MODELS_INVOKE_LLM
           value: "openai > gpt-6-luna"
+
+  - it: should keep the model and separate search gateway from an unchanged 0.2.240 configuration
+    set:
+      apollo.search.enabled: true
+      apollo.search.reranker.model: openai:gpt-5-mini
+      apollo.search.reranker.openaiCompatBaseUrl: https://search.example/v1
+    asserts:
+      - equal: {path: data.SEARCH_RERANK_OPENAI_BASE_URL, value: "https://search.example/v1"}
+      - notExists: {path: data.RERANKER_OPENAI_COMPAT_BASE_URL}
+      - equal: {path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK, value: "openai > gpt-5-mini"}
+      - equal: {path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK, value: "openai > gpt-5-mini"}
+
+  - it: should preserve an existing literal pod override and an explicit per-feature setting
+    set:
+      apollo.search.enabled: true
+      apollo.search.reranker.model: openai:gpt-5-mini
+      apollo.env:
+        - name: RERANKER_MODEL
+          value: "bedrock:amazon.nova-lite-v1:0"
+      apollo.languageModelsPlanSearchRerank: "openai > gpt-6-luna"
+    asserts:
+      - equal: {path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK, value: "openai > gpt-6-luna"}
+      - equal: {path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK, value: "bedrock > amazon.nova-lite-v1:0"}
+
+  - it: should honor an explicitly empty list even with the old model still set
+    set:
+      apollo.search.enabled: true
+      apollo.search.reranker.model: openai:gpt-5-mini
+      apollo.languageModelsToolSearchRerank: ""
+    asserts:
+      - equal: {path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK, value: "openai > gpt-5-mini"}
+      - notExists: {path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK}
 
   - it: should pass configured model lists to Apollo
     set:
