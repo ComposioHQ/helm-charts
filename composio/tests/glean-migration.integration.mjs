@@ -1,0 +1,278 @@
+// Run with Bun against a disposable PostgreSQL server, using a login with CREATEDB.
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { SQL } from "bun";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { migrate } from "../files/glean-migration.mjs";
+
+const serverUrl = new URL(process.env.GLEAN_TEST_POSTGRES_URL);
+const admin = new SQL(serverUrl.href);
+const dbName = "glean_test_" + randomUUID().replaceAll("-", "");
+const testUrl = new URL("/" + dbName, serverUrl);
+const db = new SQL(testUrl.href);
+const secret = "fixture-signing-secret";
+const fingerprint = createHash("sha256").update(secret).digest();
+const hash = createHmac("sha256", fingerprint).update("fixture-active-key").digest("hex");
+let api, env, snapshot;
+
+beforeAll(async () => {
+  await admin.unsafe("CREATE DATABASE " + dbName);
+  await db.unsafe(`
+    CREATE SCHEMA self_hosted;
+    CREATE TABLE orgs (id text PRIMARY KEY, "nanoId" text UNIQUE, name text, plan text DEFAULT 'HOBBY', deleted boolean DEFAULT false, "createdAt" timestamp DEFAULT now(), "updatedAt" timestamp);
+    CREATE TABLE projects (id text PRIMARY KEY, "nanoId" text UNIQUE, "orgId" text REFERENCES orgs, name text, deleted boolean DEFAULT false,
+      "updatedAt" timestamp, email text, "webhookVersion" text DEFAULT 'V2', "webhookURL" text, "eventWebhookURL" text, "triggersEnabled" boolean DEFAULT true, type text DEFAULT 'DEVELOPER', config jsonb DEFAULT '{}');
+    CREATE TABLE users (id text PRIMARY KEY, email text, "deletedAt" timestamp);
+    CREATE TABLE user_org_mapping (id text PRIMARY KEY, "orgId" text REFERENCES orgs, "userId" text REFERENCES users, role text DEFAULT 'ADMIN', "deletedAt" timestamp, "updatedAt" timestamp);
+    CREATE TABLE project_api_keys (id text PRIMARY KEY, "projectId" text REFERENCES projects, "orgMemberId" text REFERENCES users, "hashedKey" text, deleted boolean DEFAULT false, "deletedAt" timestamp);
+    CREATE TABLE self_hosted.recoverable_project_api_keys (id text PRIMARY KEY, "apiKeyId" text REFERENCES project_api_keys);
+    CREATE TABLE auth_configs ("projectId" text REFERENCES projects, deleted boolean DEFAULT false);
+    CREATE TABLE connected_accounts ("projectId" text REFERENCES projects, deleted boolean DEFAULT false);
+    CREATE TABLE mcp_servers ("clientId" text REFERENCES projects);
+    CREATE TABLE org_api_keys ("userOrgMappingId" text REFERENCES user_org_mapping);
+  `).simple();
+  api = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    if (req.method !== "GET" || new URL(req.url).pathname !== "/api/v3/self_hosted/tenancy" ||
+        req.headers.get("x-composio-admin-token") !== "fixture-admin") return new Response(null, { status: 403 });
+    return Response.json({ structure: snapshot });
+  } });
+  env = { MIGRATION_MODE: "dry-run", DATABASE_URL: testUrl.href, APOLLO_URL: api.url,
+    ADMIN_TOKEN: "fixture-admin", SIGNING_SECRET: secret, DEPLOYED_PROJECT_KEY: "fixture-active-key" };
+});
+
+afterAll(async () => {
+  api?.stop(true);
+  await db.close();
+  await admin.unsafe("DROP DATABASE IF EXISTS " + dbName);
+  await admin.close();
+});
+
+const counts = total => ({ total, valid: total, invalid: 0 });
+function project(id, configs, keys) {
+  return { project_id: id, keys, decryption_counts: { auth_configs: counts(configs), connected_accounts: counts(0) } };
+}
+beforeEach(async () => {
+  await db.unsafe(`
+    TRUNCATE orgs, users CASCADE;
+    INSERT INTO orgs(id,"nanoId",name) VALUES ('o1','ok_live','admin_workspace'),('o2','ok_duplicate','admin@glean.com_workspace');
+    INSERT INTO projects(id,"nanoId","orgId",name) VALUES
+      ('p1','pr_live','o1','admin_workspace_first_project'),('p2','pr_duplicate','o2','admin@glean.com_workspace_first_project');
+    INSERT INTO users(id,email) VALUES ('u1','admin@localhost'),('u2','admin@glean.com@test-composio.dev');
+    INSERT INTO user_org_mapping(id,"orgId","userId") VALUES ('m1','o1','u1'),('m2','o2','u2');
+    INSERT INTO auth_configs("projectId") VALUES ('p1');
+  `).simple();
+  await db`INSERT INTO project_api_keys(id,"projectId","orgMemberId","hashedKey") VALUES ('k1','p1','u1',${hash})`;
+  snapshot = { keys: { org_api_key_encryption_key_fingerprint: fingerprint.toString("hex") }, organisations: [
+    { org_id: "ok_live", projects: [project("pr_live", 1, [{ key_id: "k1", key_hash: hash, is_hash_valid: true, is_encrypted_key_valid: false }])] },
+    { org_id: "ok_duplicate", projects: [project("pr_duplicate", 0, [])] },
+  ] };
+});
+
+const apply = planDigest => migrate({ ...env, MIGRATION_MODE: "apply", EXPECTED_PLAN: planDigest });
+const singleOrg = (overrides = {}) => migrate({ ...env, MIGRATION_STRATEGY: "single-org-by-api-key", ...overrides });
+async function addAlternateKey() {
+  const alternateHash = createHmac("sha256", fingerprint).update("fixture-alternate-key").digest("hex");
+  await db`INSERT INTO project_api_keys(id,"projectId","orgMemberId","hashedKey") VALUES ('k2','p2','u2',${alternateHash})`;
+  snapshot.organisations[1].projects[0].keys.push({
+    key_id: "k2", key_hash: alternateHash, is_hash_valid: true, is_encrypted_key_valid: false,
+  });
+}
+
+test("dry-run, approved apply, and repeat apply preserve the live tenant and its key", async () => {
+  const { plan, planDigest } = await migrate(env);
+  expect(plan.archive.project).toBe("pr_duplicate");
+  expect((await db`SELECT id FROM orgs WHERE NOT deleted`).length).toBe(2);
+  await apply(planDigest);
+  expect(await db`SELECT id FROM projects WHERE NOT deleted`).toEqual([{ id: "p1" }]);
+  expect(await db`SELECT id FROM user_org_mapping WHERE "deletedAt" IS NULL`).toEqual([{ id: "m1" }]);
+  expect(await db`SELECT "hashedKey" FROM project_api_keys`).toEqual([{ hashedKey: hash }]);
+  expect(await db`SELECT "projectId" FROM auth_configs`).toEqual([{ projectId: "p1" }]);
+  snapshot.organisations.pop();
+  expect((await apply(planDigest)).plan.action).toBe("already-normalized");
+});
+test("both projects hold data, including data created after dry-run", async () => {
+  await addAlternateKey();
+  const { planDigest } = await migrate(env);
+  await db`INSERT INTO connected_accounts("projectId") VALUES ('p2')`;
+  snapshot.organisations[1].projects[0].decryption_counts.connected_accounts = counts(1);
+  await expect(apply(planDigest)).rejects.toThrow("Multiple projects contain customer data");
+  expect((await db`SELECT id FROM projects WHERE NOT deleted`).length).toBe(2);
+});
+test("dry-run and repeat apply keep a keyed alternate with no auth configs or connected accounts", async () => {
+  await addAlternateKey();
+  const { plan, planDigest } = await migrate(env);
+  expect(plan).toEqual({
+    action: "keep-existing-projects",
+    keep: { org: "ok_live", project: "pr_live", keyId: "k1" },
+    alternate: { org: "ok_duplicate", project: "pr_duplicate" },
+  });
+  expect((await apply(planDigest)).plan).toEqual(plan);
+  expect((await apply(planDigest)).plan).toEqual(plan);
+  expect(await db`SELECT id FROM projects WHERE NOT deleted ORDER BY id`).toEqual([{ id: "p1" }, { id: "p2" }]);
+  expect(await db`SELECT id FROM orgs WHERE NOT deleted ORDER BY id`).toEqual([{ id: "o1" }, { id: "o2" }]);
+  expect(await db`SELECT id FROM user_org_mapping WHERE "deletedAt" IS NULL ORDER BY id`).toEqual([{ id: "m1" }, { id: "m2" }]);
+  expect(await db`SELECT id FROM project_api_keys WHERE NOT deleted AND "deletedAt" IS NULL ORDER BY id`).toEqual([{ id: "k1" }, { id: "k2" }]);
+  expect(await db`SELECT "projectId" FROM auth_configs`).toEqual([{ projectId: "p1" }]);
+  await expect(migrate({ ...env, DEPLOYED_PROJECT_KEY: "fixture-alternate-key" })).rejects.toThrow("Customer data belongs to a different project");
+});
+test("either project's key passes when both keyed projects have zero customer data", async () => {
+  await addAlternateKey();
+  await db`DELETE FROM auth_configs`;
+  snapshot.organisations[0].projects[0].decryption_counts.auth_configs = counts(0);
+  for (const key of [env.DEPLOYED_PROJECT_KEY, "fixture-alternate-key"]) {
+    expect((await migrate({ ...env, DEPLOYED_PROJECT_KEY: key })).plan.action).toBe("keep-existing-projects");
+  }
+});
+test("adding or revoking the alternate key invalidates approval for the previous plan", async () => {
+  const archive = await migrate(env);
+  await addAlternateKey();
+  await expect(apply(archive.planDigest)).rejects.toThrow("differs from reviewed dry-run");
+  const retain = await migrate(env);
+  await db`UPDATE project_api_keys SET "deletedAt" = now() WHERE id = 'k2'`;
+  snapshot.organisations[1].projects[0].keys.pop();
+  await expect(apply(retain.planDigest)).rejects.toThrow("differs from reviewed dry-run");
+  expect((await migrate(env)).plan.action).toBe("archive-empty-tenant");
+  expect((await db`SELECT id FROM projects WHERE NOT deleted`).length).toBe(2);
+});
+test("other resources and org credentials block archiving a keyless project", async () => {
+  await db`INSERT INTO mcp_servers VALUES ('p2')`;
+  await db`INSERT INTO org_api_keys VALUES ('m2')`;
+  await expect(migrate(env)).rejects.toThrow("public.mcp_servers, public.org_api_keys");
+});
+test("missing deployed key, invalid credentials and unknown topology are held for review", async () => {
+  await expect(migrate({ ...env, DEPLOYED_PROJECT_KEY: "different" })).rejects.toThrow("Deployed key");
+  snapshot.organisations[0].projects[0].decryption_counts.auth_configs = { total: 1, valid: 0, invalid: 1 };
+  await expect(migrate(env)).rejects.toThrow("Unverified auth_configs");
+  snapshot.organisations[0].projects[0].decryption_counts.auth_configs = counts(1);
+  await db`INSERT INTO orgs(id,"nanoId",name) VALUES ('o3','ok_other','unexpected')`;
+  snapshot.organisations.push({ org_id: "ok_other", projects: [] });
+  await expect(migrate(env)).rejects.toThrow("Unrecognized tenant structure");
+});
+test("Glean-managed auth can have zero credentials on both projects", async () => {
+  await db`DELETE FROM auth_configs`;
+  snapshot.organisations[0].projects[0].decryption_counts.auth_configs = counts(0);
+  expect((await migrate(env)).plan.keep.project).toBe("pr_live");
+});
+test("a key hash mismatch between live Apollo and the database blocks approval", async () => {
+  snapshot.organisations[0].projects[0].keys[0].key_hash = "different";
+  await expect(migrate(env)).rejects.toThrow("Unverified API key");
+});
+
+// Apollo generates the project email from its name and a v4 UUID, and selects
+// webhook and MCP defaults by the organization's UTC creation date.
+const generatedEmail = "admin@glean.com_workspace_first_project-837b2304-f188-4ee4-aefe-826d3c73f8a1@composio.dev";
+const bootstrapConfigs = [
+  ["2025-02-14 23:59:59", "V2", false],
+  ["2025-02-15 00:00:00", "V3", false],
+  ["2026-03-04 23:59:59", "V3", false],
+  ["2026-03-05 00:00:00", "V3", true],
+];
+for (const [createdAt, version, requireMcpApiKey] of bootstrapConfigs) {
+  test(`accepts Apollo defaults for an organization created at ${createdAt}`, async () => {
+    await db`UPDATE orgs SET "createdAt" = ${createdAt}::timestamp WHERE id = 'o2'`;
+    await db`UPDATE projects SET email = ${generatedEmail}, "webhookVersion" = ${version},
+             config = jsonb_build_object('requireMcpApiKey', ${requireMcpApiKey}::boolean) WHERE id = 'p2'`;
+    const { plan, planDigest } = await migrate(env);
+    expect(plan.archive.project).toBe("pr_duplicate");
+    await apply(planDigest);
+    expect(await db`SELECT id FROM projects WHERE NOT deleted`).toEqual([{ id: "p1" }]);
+  });
+}
+
+const changedSettings = [
+  ["custom email", "contact@example.invalid", "V3", true],
+  ["email generated for a different project", generatedEmail.replace("admin@glean.com", "admin"), "V3", true],
+  ["legacy webhook format", generatedEmail, "V1", true],
+  ["webhook format inconsistent with current bootstrap", generatedEmail, "V2", true],
+  ["nondefault MCP setting", generatedEmail, "V3", false],
+];
+for (const [label, email, version, requireMcpApiKey] of changedSettings) {
+  test(`holds an alternate project with ${label} for review, including after approval`, async () => {
+    const { planDigest } = await migrate(env);
+    await db`UPDATE orgs SET "createdAt" = '2026-03-05' WHERE id = 'o2'`;
+    await db`UPDATE projects SET email = ${email}, "webhookVersion" = ${version},
+             config = jsonb_build_object('requireMcpApiKey', ${requireMcpApiKey}::boolean) WHERE id = 'p2'`;
+    await expect(migrate(env)).rejects.toThrow("unexpected settings");
+    await expect(apply(planDigest)).rejects.toThrow("unexpected settings");
+    expect(await db`SELECT deleted FROM orgs WHERE id = 'o2'`).toEqual([{ deleted: false }]);
+    expect(await db`SELECT deleted FROM projects WHERE id = 'p2'`).toEqual([{ deleted: false }]);
+    expect(await db`SELECT "deletedAt" FROM user_org_mapping WHERE id = 'm2'`).toEqual([{ deletedAt: null }]);
+  });
+}
+test("the deployed key on an empty project cannot hide data on the other one", async () => {
+  await db`UPDATE auth_configs SET "projectId" = 'p2'`;
+  snapshot.organisations[0].projects[0].decryption_counts.auth_configs = counts(0);
+  snapshot.organisations[1].projects[0].decryption_counts.auth_configs = counts(1);
+  await expect(migrate(env)).rejects.toThrow("Customer data belongs to a different project");
+});
+test("a concurrent writer prevents apply until its new data can be validated", async () => {
+  const { planDigest } = await migrate(env);
+  await db.begin(async writer => {
+    await writer`INSERT INTO mcp_servers VALUES ('p2')`;
+    await expect(apply(planDigest)).rejects.toThrow(/lock timeout/);
+  });
+  await expect(apply(planDigest)).rejects.toThrow("public.mcp_servers");
+  expect((await db`SELECT id FROM projects WHERE NOT deleted`).length).toBe(2);
+}, 10000);
+test("invalid approval and late write failures leave all three rows untouched", async () => {
+  const { planDigest } = await migrate(env);
+  await expect(apply("0".repeat(64))).rejects.toThrow("differs");
+  await db`ALTER TABLE orgs ADD CONSTRAINT injected_failure CHECK (NOT deleted)`;
+  try {
+    await expect(apply(planDigest)).rejects.toThrow();
+    expect((await db`SELECT id FROM user_org_mapping WHERE "deletedAt" IS NULL`).length).toBe(2);
+    expect((await db`SELECT id FROM projects WHERE NOT deleted`).length).toBe(2);
+  } finally {
+    await db`ALTER TABLE orgs DROP CONSTRAINT injected_failure`;
+  }
+});
+
+test("single-org selection rejects missing, revoked, ambiguous and incorrectly routed keys", async () => {
+  await expect(singleOrg({ DEPLOYED_PROJECT_KEY: "" })).rejects.toThrow("Missing DEPLOYED_PROJECT_KEY");
+  await expect(singleOrg({ DEPLOYED_PROJECT_KEY: "unknown" })).rejects.toThrow("exactly one active");
+  await addAlternateKey();
+  await expect(singleOrg({ DEPLOYED_PROJECT_KEY: "fixture-alternate-key" })).rejects.toThrow("other than the one selected");
+  await db`UPDATE project_api_keys SET "deletedAt" = now() WHERE id = 'k2'`;
+  snapshot.organisations[1].projects[0].keys = [];
+  await expect(singleOrg({ DEPLOYED_PROJECT_KEY: "fixture-alternate-key" })).rejects.toThrow("exactly one active");
+  await db`UPDATE project_api_keys SET "deletedAt" = NULL, "hashedKey" = ${hash} WHERE id = 'k2'`;
+  snapshot.organisations[1].projects[0].keys = [{ ...snapshot.organisations[0].projects[0].keys[0], key_id: "k2" }];
+  await expect(singleOrg()).rejects.toThrow("exactly one active");
+});
+
+test("each supplied key selects its own organization in a read-only preview", async () => {
+  await addAlternateKey();
+  await db`DELETE FROM auth_configs`;
+  snapshot.organisations[0].projects[0].decryption_counts.auth_configs = counts(0);
+  await db`UPDATE projects SET name = 'custom' WHERE id = 'p2'`;
+  await db`INSERT INTO orgs(id,"nanoId",name) VALUES ('o3','ok_third','third')`;
+  snapshot.organisations.push({ org_id: "ok_third", projects: [] });
+  const first = await singleOrg();
+  const second = await singleOrg({ DEPLOYED_PROJECT_KEY: "fixture-alternate-key" });
+  expect(first.plan.keep).toEqual({ org: "ok_live", project: "pr_live", keyId: "k1" });
+  expect(first.plan.otherOrgs).toEqual([
+    { org: "ok_duplicate", projects: [{ project: "pr_duplicate", keyIds: ["k2"] }] },
+    { org: "ok_third", projects: [] },
+  ]);
+  expect(second.plan.keep).toEqual({ org: "ok_duplicate", project: "pr_duplicate", keyId: "k2" });
+  expect(first.planDigest).not.toBe(second.planDigest);
+  await expect(singleOrg({ MIGRATION_MODE: "apply", EXPECTED_PLAN: first.planDigest })).rejects.toThrow("read-only");
+  expect(await db`SELECT id FROM orgs WHERE NOT deleted ORDER BY id`).toEqual([{ id: "o1" }, { id: "o2" }, { id: "o3" }]);
+});
+
+test("a single active organization can keep multiple projects and the data in a sibling project", async () => {
+  await db`UPDATE projects SET "orgId" = 'o1' WHERE id = 'p2'`;
+  await db`UPDATE orgs SET deleted = true WHERE id = 'o2'`;
+  await db`UPDATE user_org_mapping SET "deletedAt" = now() WHERE "orgId" = 'o2'`;
+  await db`UPDATE auth_configs SET "projectId" = 'p2'`;
+  const other = snapshot.organisations.pop().projects[0];
+  snapshot.organisations[0].projects.push(other);
+  snapshot.organisations[0].projects[0].decryption_counts.auth_configs = counts(0);
+  other.decryption_counts.auth_configs = counts(1);
+  const { plan, planDigest } = await singleOrg();
+  expect(plan).toEqual({ action: "already-single-org", keep: { org: "ok_live", project: "pr_live", keyId: "k1" } });
+  expect((await singleOrg({ MIGRATION_MODE: "apply", EXPECTED_PLAN: planDigest })).plan).toEqual(plan);
+  expect(await db`SELECT id FROM projects WHERE NOT deleted ORDER BY id`).toEqual([{ id: "p1" }, { id: "p2" }]);
+  await db`INSERT INTO connected_accounts("projectId") VALUES ('p1')`;
+  snapshot.organisations[0].projects[0].decryption_counts.connected_accounts = counts(1);
+  await expect(singleOrg()).rejects.toThrow("Multiple projects contain customer data");
+});

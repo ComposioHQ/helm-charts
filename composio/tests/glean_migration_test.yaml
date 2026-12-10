@@ -1,0 +1,85 @@
+suite: Glean tenant migration job
+templates:
+  - apollo/glean-migration-job.yaml
+tests:
+  - it: is absent by default
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: runs validation when only enabled
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+    asserts:
+      - isKind:
+          of: Job
+      - equal:
+          path: spec.template.spec.containers[0].env[0]
+          value: {name: MIGRATION_MODE, value: dry-run}
+      - equal:
+          path: spec.template.spec.containers[0].env[3].valueFrom.secretKeyRef
+          value: {name: composio-composio-secrets, key: POSTGRES_URL}
+      - equal:
+          path: spec.template.spec.containers[0].env[6].valueFrom.secretKeyRef
+          value: {name: composio-composio-secrets, key: COMPOSIO_API_KEY}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MIGRATION_STRATEGY, value: historical-pair}
+  - it: uses the selected key Secret and starts the single-org strategy in dry-run
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+      apollo.singleTenant.gleanMigration.strategy: single-org-by-api-key
+      apollo.singleTenant.gleanMigration.projectKeySecret: {name: selected-org, key: project-key}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MIGRATION_MODE, value: dry-run}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MIGRATION_STRATEGY, value: single-org-by-api-key}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: DEPLOYED_PROJECT_KEY, valueFrom: {secretKeyRef: {name: selected-org, key: project-key}}}
+  - it: rejects unknown migration strategies
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+      apollo.singleTenant.gleanMigration.strategy: unknown
+    asserts:
+      - failedTemplate:
+          errorMessage: gleanMigration.strategy must be historical-pair or single-org-by-api-key
+  - it: rejects apply without a reviewed plan
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+      apollo.singleTenant.gleanMigration.apply: true
+    asserts:
+      - failedTemplate:
+          errorMessage: gleanMigration.apply requires the planDigest printed by a successful dry-run
+  - it: rejects a quoted false instead of treating it as truthy
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+      apollo.singleTenant.gleanMigration.apply: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: gleanMigration.enabled and gleanMigration.apply must be booleans
+  - it: uses the reviewed plan and configured secrets for an independent apply Job
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+      apollo.singleTenant.gleanMigration.apply: true
+      apollo.singleTenant.gleanMigration.planDigest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      apollo.singleTenant.gleanMigration.projectKeySecret: {name: operator-secret, key: active}
+      apollo.dbInit.databaseSecret: {name: db-migration, key: url}
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-gln-apply
+      - equal:
+          path: spec.template.spec.containers[0].env[0].value
+          value: apply
+      - equal:
+          path: spec.template.spec.containers[0].env[1].value
+          value: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      - equal:
+          path: spec.template.spec.containers[0].env[3].valueFrom.secretKeyRef
+          value: {name: db-migration, key: url}
+      - equal:
+          path: spec.template.spec.containers[0].env[6].valueFrom.secretKeyRef
+          value: {name: operator-secret, key: active}
