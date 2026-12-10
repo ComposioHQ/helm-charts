@@ -118,8 +118,8 @@ apollo:
     gleanMigration:
       # -- Render a one-off Job to validate this Glean installation.
       enabled: false
-      # -- Use historical-pair for legacy/identify cleanup or single-org-by-api-key to keep the organization selected by projectKeySecret.
-      strategy: historical-pair
+      # -- Use cleanup to check the legacy and identify tenants, or single-org-by-api-key to preview which organization owns the supplied key.
+      strategy: cleanup
       # -- Apply the reviewed plan after repeating validation against the live database.
       apply: false
       # -- SHA-256 plan identifier printed by a successful dry-run on this installation.

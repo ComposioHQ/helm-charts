@@ -208,8 +208,9 @@ async function validate(tx, snapshot, deployedHash, refs, strategy) {
 }
 
 export async function migrate(env) {
-  const strategy = env.MIGRATION_STRATEGY ?? "historical-pair";
-  check(["historical-pair", "single-org-by-api-key"].includes(strategy), "Invalid migration strategy");
+  const configuredStrategy = env.MIGRATION_STRATEGY ?? "cleanup";
+  const strategy = configuredStrategy === "historical-pair" ? "cleanup" : configuredStrategy;
+  check(["cleanup", "single-org-by-api-key"].includes(strategy), "Invalid migration strategy");
   const apply = env.MIGRATION_MODE === "apply";
   check(apply || env.MIGRATION_MODE === "dry-run", "Invalid migration mode");
   for (const key of ["APOLLO_URL", "DATABASE_URL", "ADMIN_TOKEN", "SIGNING_SECRET", "DEPLOYED_PROJECT_KEY"]) {
@@ -246,7 +247,7 @@ export async function migrate(env) {
       }
       const plan = await validate(tx, snapshot, deployedHash, refs, strategy);
       check(!apply || plan.action !== "select-single-org", "The selected organization plan is read-only");
-      const digest = sha256(JSON.stringify(strategy === "historical-pair" ? { version: 1, plan } : { version: 1, strategy, plan }));
+      const digest = sha256(JSON.stringify(strategy === "cleanup" ? { version: 1, plan } : { version: 1, strategy, plan }));
       if (apply && plan.action !== "already-normalized" && plan.action !== "already-single-org") {
         check(digest === env.EXPECTED_PLAN, "Live plan differs from reviewed dry-run");
       }

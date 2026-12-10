@@ -77,6 +77,16 @@ async function addAlternateKey() {
   });
 }
 
+test("cleanup accepts the reviewed plan digest from Glean .47", async () => {
+  const previous = await migrate({ ...env, MIGRATION_STRATEGY: "historical-pair" });
+  const digest = createHash("sha256").update(JSON.stringify({ version: 1, plan: previous.plan })).digest("hex");
+  const cleanup = { ...env, MIGRATION_STRATEGY: "cleanup" };
+  expect((await migrate(cleanup)).planDigest).toBe(digest);
+  expect(previous.planDigest).toBe(digest);
+  const applied = await migrate({ ...cleanup, MIGRATION_MODE: "apply", EXPECTED_PLAN: digest });
+  expect(applied.plan.action).toBe("archive-empty-tenant");
+});
+
 test("dry-run, approved apply, and repeat apply preserve the live tenant and its key", async () => {
   const { plan, planDigest } = await migrate(env);
   expect(plan.archive.project).toBe("pr_duplicate");
