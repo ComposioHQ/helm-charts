@@ -48,8 +48,8 @@ and the optional [autoscaling values profile](values-autoscaling.yaml).
 | apollo.ingress.host | string | `"abc.example.com"` | Hostname for Apollo ingress |
 | apollo.ingress.tls | list | `[]` | TLS configuration |
 | apollo.languageModelsInvokeLlm | string | `"openai > gpt-6-luna"` | Models that answer the workbench's invoke_llm |
-| apollo.languageModelsPlanSearchRerank | string | `"openai > gpt-6-luna"` | Models that rerank cached plans for search |
-| apollo.languageModelsToolSearchRerank | string | `"openai > gpt-6-luna"` | Models that rerank tool search candidates |
+| apollo.languageModelsPlanSearchRerank | string | `nil` | Plan-search model list. Unset inherits the legacy search model or defaults to openai > gpt-6-luna. An empty string uses Apollo's fallback. |
+| apollo.languageModelsToolSearchRerank | string | `nil` | Tool-search model list. Unset inherits the legacy search model or defaults to openai > gpt-6-luna. An empty string uses Apollo's fallback. |
 | apollo.languageModelsWorkbenchSyntaxRepair | string | `"openai > gpt-6-luna"` | Models that repair workbench Python syntax |
 | apollo.objectStorage.accessKey.key | string | `"S3_ACCESS_KEY_ID"` | Key name in the secret |
 | apollo.objectStorage.accessKey.secretName | string | `"s3-cred"` | Secret name containing S3 access key |

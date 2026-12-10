@@ -569,3 +569,12 @@ Get SMTP password from connection string
     name: {{ .Values.databaseTls.configMap | quote }}
 {{- end -}}
 {{- end -}}
+
+{{/* Convert a legacy reranker model without splitting slashes or colons inside the model ID. */}}
+{{- define "composio.legacySearchReranker" -}}
+{{- if and (not (contains "$(" .)) (regexMatch "(?i)^(openai|bedrock|vertex|gemini)[:/][^?[:space:]]+$" .) -}}
+{{- $provider := lower (regexFind "^[^:/]+" .) -}}
+{{- $model := regexReplaceAll "^[^:/]+[:/]" . "" -}}
+{{- printf "%s > %s" $provider $model -}}
+{{- end -}}
+{{- end -}}

@@ -294,10 +294,10 @@ apollo:
   # Each takes one model ID, "<provider> > <model>", or a JSON list such as
   # '[{"model":"openai > gpt-6-luna","providerOptions":{"openai":{"reasoningEffort":"low"}}}]'.
   # The openai provider uses openAI.secretRef and openAI.baseUrl. Empty leaves Apollo's built-in list.
-  # -- Models that rerank cached plans for search
-  languageModelsPlanSearchRerank: "openai > gpt-6-luna"
-  # -- Models that rerank tool search candidates
-  languageModelsToolSearchRerank: "openai > gpt-6-luna"
+  # -- Plan-search model list. Unset inherits the legacy search model or defaults to openai > gpt-6-luna. An empty string uses Apollo's fallback.
+  languageModelsPlanSearchRerank: null
+  # -- Tool-search model list. Unset inherits the legacy search model or defaults to openai > gpt-6-luna. An empty string uses Apollo's fallback.
+  languageModelsToolSearchRerank: null
   # -- Models that answer the workbench's invoke_llm
   languageModelsInvokeLlm: "openai > gpt-6-luna"
   # -- Models that repair workbench Python syntax

@@ -209,6 +209,32 @@ tests:
             name: EXPOSE_ADVANCED_AUTH_PARAMS_BETA
             value: "true"
 
+  - it: should preserve a shared OpenAI gateway and legacy model with the released Apollo image
+    set:
+      openAI.baseUrl: https://shared.example/v1
+      apollo.search.enabled: true
+      apollo.search.reranker.openaiCompatBaseUrl: https://shared.example/v1
+      apollo.search.reranker.model: openai:gpt-5-mini
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENAI_BASE_URL
+            value: https://shared.example/v1
+        template: apollo/apollo.yaml
+        documentIndex: 0
+      - notExists:
+          path: data.RERANKER_OPENAI_COMPAT_BASE_URL
+        template: apollo/apollo-configmap.yaml
+      - equal:
+          path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK
+          value: "openai > gpt-5-mini"
+        template: apollo/apollo-configmap.yaml
+      - equal:
+          path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
+          value: "openai > gpt-5-mini"
+        template: apollo/apollo-configmap.yaml
+
   - it: should keep OPENAI_API_KEY optional even when openai integration is disabled
     template: apollo/apollo.yaml
     documentSelector:
