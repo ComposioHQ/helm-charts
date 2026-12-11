@@ -23,12 +23,12 @@ beforeAll(async () => {
       "updatedAt" timestamp, email text, "webhookVersion" text DEFAULT 'V2', "webhookURL" text, "eventWebhookURL" text, "triggersEnabled" boolean DEFAULT true, type text DEFAULT 'DEVELOPER', config jsonb DEFAULT '{}');
     CREATE TABLE users (id text PRIMARY KEY, email text, "deletedAt" timestamp);
     CREATE TABLE user_org_mapping (id text PRIMARY KEY, "orgId" text REFERENCES orgs, "userId" text REFERENCES users, role text DEFAULT 'ADMIN', "deletedAt" timestamp, "updatedAt" timestamp);
-    CREATE TABLE project_api_keys (id text PRIMARY KEY, "projectId" text REFERENCES projects, "orgMemberId" text REFERENCES users, "hashedKey" text, deleted boolean DEFAULT false, "deletedAt" timestamp);
+    CREATE TABLE project_api_keys (id text PRIMARY KEY, "projectId" text REFERENCES projects, "orgMemberId" text REFERENCES users, "hashedKey" text, "updatedAt" timestamp, deleted boolean DEFAULT false, "deletedAt" timestamp);
     CREATE TABLE self_hosted.recoverable_project_api_keys (id text PRIMARY KEY, "apiKeyId" text REFERENCES project_api_keys);
-    CREATE TABLE auth_configs ("projectId" text REFERENCES projects, deleted boolean DEFAULT false);
-    CREATE TABLE connected_accounts ("projectId" text REFERENCES projects, deleted boolean DEFAULT false);
+    CREATE TABLE auth_configs ("projectId" text REFERENCES projects, deleted boolean DEFAULT false, id text UNIQUE, enabled boolean DEFAULT true, "updatedAt" timestamp);
+    CREATE TABLE connected_accounts ("projectId" text REFERENCES projects, deleted boolean DEFAULT false, "authConfigId" text REFERENCES auth_configs(id), enabled boolean DEFAULT true, "updatedAt" timestamp);
     CREATE TABLE mcp_servers ("clientId" text REFERENCES projects);
-    CREATE TABLE org_api_keys ("userOrgMappingId" text REFERENCES user_org_mapping);
+    CREATE TABLE org_api_keys ("userOrgMappingId" text REFERENCES user_org_mapping, "deletedAt" timestamp, "updatedAt" timestamp);
   `).simple();
   api = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
     if (req.method !== "GET" || new URL(req.url).pathname !== "/api/v3/self_hosted/tenancy" ||
@@ -294,4 +294,120 @@ test("a single active organization can keep multiple projects and the data in a 
   await db`INSERT INTO connected_accounts("projectId") VALUES ('p1')`;
   snapshot.organisations[0].projects[0].decryption_counts.connected_accounts = counts(1);
   await expect(singleOrg()).rejects.toThrow("Multiple projects contain customer data");
+});
+
+const force = (id, options = {}) => singleOrg({ MIGRATION_FORCE: "true", MIGRATION_TARGET_ID: id, ...options });
+const forceApply = id => force(id, { MIGRATION_MODE: "apply" });
+
+test("force previews a populated org with invalid credentials and deletes only its active projects", async () => {
+  await addAlternateKey();
+  await db.unsafe(`
+    INSERT INTO orgs(id,"nanoId") VALUES ('o3','ok_other');
+    INSERT INTO projects(id,"nanoId","orgId") VALUES ('p3','pr_other','o3'),('p4','pr_child','o2');
+    INSERT INTO auth_configs("projectId",id) VALUES ('p2','a2'),('p3','a3');
+    INSERT INTO connected_accounts("projectId","authConfigId",deleted) VALUES
+      ('p1',NULL,false),('p2','a2',false),(NULL,'a2',NULL),('p3','a3',false),('p4',NULL,false);
+    INSERT INTO user_org_mapping(id,"orgId","userId") VALUES ('m3','o2','u1');
+    INSERT INTO org_api_keys("userOrgMappingId") VALUES ('m1'),('m2'),('m3');
+  `).simple();
+  snapshot.organisations[1].projects[0].decryption_counts.auth_configs = { total: 1, valid: 0, invalid: 1 };
+  const { plan } = await force("ok_duplicate");
+  expect(plan.keep).toEqual({ org: "ok_live", project: "pr_live", keyId: "k1" });
+  expect(plan.target).toEqual({ type: "organization", id: "ok_duplicate" });
+  expect(plan.projects.map(p => p.project)).toEqual(["pr_child", "pr_duplicate"]);
+  expect(plan.projects[1]).toMatchObject({ authConfigs: 1, connectedAccounts: 2, projectKeyIds: ["k2"], invalidAuthConfigs: 1 });
+  expect(plan).toMatchObject({ action: "force-delete", memberships: 2, orgKeys: 2 });
+  expect(await db`SELECT count(*)::int AS n FROM connected_accounts WHERE deleted IS NOT TRUE`).toEqual([{ n: 5 }]);
+  expect(await db`SELECT count(*)::int AS n FROM orgs WHERE NOT deleted`).toEqual([{ n: 3 }]);
+  expect((await forceApply("ok_duplicate")).plan).toEqual(plan);
+  expect(await db`SELECT id FROM orgs WHERE NOT deleted ORDER BY id`).toEqual([{ id: "o1" }, { id: "o3" }]);
+  expect(await db`SELECT id FROM projects WHERE NOT deleted ORDER BY id`).toEqual([{ id: "p1" }, { id: "p3" }]);
+  expect(await db`SELECT "projectId" FROM auth_configs WHERE NOT deleted AND enabled ORDER BY 1`).toEqual([{ projectId: "p1" }, { projectId: "p3" }]);
+  expect(await db`SELECT "projectId" FROM connected_accounts WHERE deleted IS NOT TRUE AND enabled ORDER BY 1`).toEqual([{ projectId: "p1" }, { projectId: "p3" }]);
+  expect(await db`SELECT id FROM project_api_keys WHERE NOT deleted AND "deletedAt" IS NULL`).toEqual([{ id: "k1" }]);
+  expect(await db`SELECT id FROM user_org_mapping WHERE "deletedAt" IS NULL`).toEqual([{ id: "m1" }]);
+  expect(await db`SELECT "userOrgMappingId" FROM org_api_keys WHERE "deletedAt" IS NULL`).toEqual([{ userOrgMappingId: "m1" }]);
+  expect(await db`SELECT count(*)::int AS n FROM users`).toEqual([{ n: 2 }]);
+  expect((await forceApply("ok_duplicate")).plan.action).toBe("already-deleted");
+});
+
+test("a forced sibling project deletion preserves its organization, other projects and org keys", async () => {
+  await db`INSERT INTO projects(id,"nanoId","orgId") VALUES ('p3','pr_sibling','o1')`;
+  await db`INSERT INTO auth_configs("projectId") VALUES ('p3')`;
+  await db`INSERT INTO org_api_keys("userOrgMappingId") VALUES ('m1')`;
+  const { plan } = await force("pr_sibling");
+  expect(plan.target).toEqual({ type: "project", id: "pr_sibling" });
+  expect(plan.projects.map(p => p.project)).toEqual(["pr_sibling"]);
+  expect((await forceApply("pr_sibling")).plan).toEqual(plan);
+  expect(await db`SELECT id FROM projects WHERE NOT deleted ORDER BY id`).toEqual([{ id: "p1" }, { id: "p2" }]);
+  expect(await db`SELECT id FROM orgs WHERE NOT deleted ORDER BY id`).toEqual([{ id: "o1" }, { id: "o2" }]);
+  expect(await db`SELECT id FROM user_org_mapping WHERE "deletedAt" IS NULL ORDER BY id`).toEqual([{ id: "m1" }, { id: "m2" }]);
+  expect(await db`SELECT "userOrgMappingId" FROM org_api_keys WHERE "deletedAt" IS NULL`).toEqual([{ userOrgMappingId: "m1" }]);
+  expect((await forceApply("pr_sibling")).plan.action).toBe("already-deleted");
+});
+
+test("force never expands a target or deletes the key owner", async () => {
+  for (const id of ["pr_live", "ok_live"]) {
+    await expect(force(id)).rejects.toThrow("behind the supplied key");
+    await expect(forceApply(id)).rejects.toThrow("behind the supplied key");
+  }
+  await expect(forceApply("pr_duplicate")).rejects.toThrow("last active project");
+  await expect(forceApply("ok_%")).rejects.toThrow("exactly one existing");
+  await db`INSERT INTO projects(id,"nanoId","orgId") VALUES ('p3','ok_duplicate','o2')`;
+  await expect(forceApply("ok_duplicate")).rejects.toThrow("exactly one existing");
+  expect(await db`SELECT count(*)::int AS n FROM orgs WHERE NOT deleted`).toEqual([{ n: 2 }]);
+});
+
+test("force requires active unambiguous key ownership confirmed by Apollo", async () => {
+  const opts = { MIGRATION_MODE: "apply" };
+  await expect(force("ok_duplicate", { ...opts, SIGNING_SECRET: "wrong" })).rejects.toThrow("Signing secret differs");
+  await expect(force("ok_duplicate", { ...opts, DEPLOYED_PROJECT_KEY: "unknown" })).rejects.toThrow("exactly one active");
+  await db`UPDATE project_api_keys SET "deletedAt" = now() WHERE id = 'k1'`;
+  await expect(forceApply("ok_duplicate")).rejects.toThrow("exactly one active");
+  await db`UPDATE project_api_keys SET "deletedAt" = NULL WHERE id = 'k1'`;
+  await db`INSERT INTO project_api_keys(id,"projectId","orgMemberId","hashedKey") VALUES ('k2','p2','u2',${hash})`;
+  await expect(forceApply("ok_duplicate")).rejects.toThrow("exactly one active");
+  await db`UPDATE project_api_keys SET deleted = true WHERE id = 'k2'`;
+  snapshot.organisations[0].projects[0].keys[0].is_hash_valid = false;
+  await expect(forceApply("ok_duplicate")).rejects.toThrow("Apollo could not verify");
+  await db`UPDATE user_org_mapping SET "deletedAt" = now() WHERE id = 'm1'`;
+  await expect(forceApply("ok_duplicate")).rejects.toThrow("exactly one active");
+  expect(await db`SELECT id FROM orgs WHERE deleted`).toEqual([]);
+});
+
+test("force requires explicit opt-in, a target and the key lookup strategy", async () => {
+  for (const options of [
+    { MIGRATION_FORCE: "true" }, { MIGRATION_TARGET_ID: "ok_duplicate" },
+    { MIGRATION_FORCE: "yes", MIGRATION_TARGET_ID: "ok_duplicate" },
+    { MIGRATION_FORCE: "true", MIGRATION_TARGET_ID: "   " },
+    { MIGRATION_FORCE: "true", MIGRATION_TARGET_ID: "ok_duplicate", MIGRATION_STRATEGY: "archive-empty-tenant" },
+  ]) await expect(singleOrg(options)).rejects.toThrow("Targeted deletion requires");
+});
+
+test("a failed forced apply rolls back key revocation, memberships and data changes", async () => {
+  await addAlternateKey();
+  await db`INSERT INTO connected_accounts("projectId") VALUES ('p2')`;
+  await db`ALTER TABLE orgs ADD CONSTRAINT injected_failure CHECK (NOT deleted)`;
+  try {
+    await expect(forceApply("ok_duplicate")).rejects.toThrow();
+    expect(await db`SELECT id FROM project_api_keys WHERE NOT deleted AND "deletedAt" IS NULL ORDER BY id`).toEqual([{ id: "k1" }, { id: "k2" }]);
+    expect(await db`SELECT "projectId" FROM connected_accounts WHERE NOT deleted AND enabled`).toEqual([{ projectId: "p2" }]);
+    expect(await db`SELECT id FROM user_org_mapping WHERE "deletedAt" IS NULL ORDER BY id`).toEqual([{ id: "m1" }, { id: "m2" }]);
+    expect(await db`SELECT id FROM projects WHERE deleted`).toEqual([]);
+  } finally {
+    await db`ALTER TABLE orgs DROP CONSTRAINT injected_failure`;
+  }
+});
+
+test("force apply recomputes scope and rechecks the supplied key after a dry run", async () => {
+  expect((await force("ok_duplicate")).plan.projects[0].authConfigs).toBe(0);
+  await db`INSERT INTO auth_configs("projectId") VALUES ('p2')`;
+  await db`UPDATE project_api_keys SET "projectId" = 'p2', "orgMemberId" = 'u2' WHERE id = 'k1'`;
+  snapshot.organisations[1].projects[0].keys = snapshot.organisations[0].projects[0].keys.splice(0);
+  await expect(forceApply("ok_duplicate")).rejects.toThrow("behind the supplied key");
+  expect(await db`SELECT deleted FROM orgs WHERE id = 'o2'`).toEqual([{ deleted: false }]);
+  await db`UPDATE project_api_keys SET "projectId" = 'p1', "orgMemberId" = 'u1' WHERE id = 'k1'`;
+  snapshot.organisations[0].projects[0].keys = snapshot.organisations[1].projects[0].keys.splice(0);
+  expect((await forceApply("ok_duplicate")).plan.projects[0].authConfigs).toBe(1);
+  expect(await db`SELECT deleted FROM auth_configs WHERE "projectId" = 'p2'`).toEqual([{ deleted: true }]);
 });

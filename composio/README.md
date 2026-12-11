@@ -499,8 +499,56 @@ member of the selected organization. The Job reports `already-single-org` if onl
 that organization is active, including when it has multiple projects. Otherwise the
 read-only `select-single-org` preview reports the selected organization in `keep.org`
 and lists the other organizations, projects and key IDs in `otherOrgs`. An unknown
-or revoked key, data outside the selected organization, or customer data in two
-projects requires manual review.
+or revoked key stops the Job. With the default settings, data outside the selected
+organization or customer data in two projects also stops the Job.
+
+#### Force deletion of a named project or organization
+
+Use a chart version that includes `gleanMigration.force`. Glean `.49` does not support
+this option. Supply the installation’s **active project API key used by client traffic**
+through its Kubernetes Secret. The Job protects both that project and its organization.
+
+Start with this dry-run configuration. Replace `targetId` with the exact public ID
+of **one** project or organization you intend to remove.
+
+```yaml
+apollo:
+  singleTenant:
+    gleanMigration:
+      enabled: true
+      strategy: find-org-by-key
+      force: true
+      targetId: "<project-or-organization-ID-to-delete>"
+      apply: false
+      projectKeySecret:
+        name: glean-client-credentials  # Your Secret name
+        key: COMPOSIO_API_KEY           # Field holding the active project API key
+```
+
+Review the validation Job log. Confirm `keep` identifies the organization and project that serve
+client traffic and `target` identifies the intended deletion. The plan lists each affected
+active project, its auth config and connected account counts, and the project key IDs
+to revoke. Invalid credential counts come from Apollo. A missing count appears as
+`null`. An organization target also reports the number of memberships and org keys
+it will deactivate.
+
+**Force allows deletion even if the target contains customer data or credentials that
+Apollo cannot decrypt.** A project target affects only that project. To delete the
+last active project in an organization, target its organization explicitly. An
+organization target includes all of its active projects. The Job soft-deletes the
+listed projects, their auth configs and connected accounts, and revokes their project
+keys locally. For an organization it also soft-deletes the organization and its
+memberships and revokes its org keys. It does not delete user identities or revoke
+tokens at external providers.
+
+To proceed, use the **same values and target ID** and add the separate `apply: true`
+override under [Apply the migration](#apply-the-migration). No plan digest or approval step is required. Apply rebuilds
+the plan under database locks, so records added to the target since the dry run are
+also in scope. Run during a quiet window. After a successful apply, repeating the
+dry run for the same target reports `already-deleted`. Disable the migration and
+remove the force and apply overrides from routine upgrades.
+
+#### Archive an empty tenant
 
 The default `archive-empty-tenant` strategy has three successful results.
 
@@ -518,11 +566,13 @@ key. Data in both projects requires manual review. Zero auth configs and connect
 accounts are valid for Glean-managed auth. A legacy hash-only key can authenticate
 even when it has no recoverable ciphertext.
 
-Schedule a quiet window for tenant writes. To apply after validation, use the
-same release, namespace, project key and `archive-empty-tenant` strategy. Create a
-separate `glean-apply.yaml` with the single override below. Apply checks the live
-installation again under database locks and archives only a currently eligible
-empty tenant. A keyed alternate stays active and split customer data stops the job.
+#### Apply the migration
+
+Schedule a quiet window for tenant writes. Keep the same release, namespace, Secret,
+strategy and validation values. Create a separate `glean-apply.yaml` containing only
+the override below. The Job checks the live installation under database locks. A
+forced apply acts on the named target. An `archive-empty-tenant` apply archives only
+a currently eligible empty tenant.
 
 ```yaml
 apollo:
@@ -539,7 +589,8 @@ kubectl logs -n composio -f job/composio-gln-apply
 ```
 
 Verify that Glean can still list its expected auth configs and use an existing connection
-with its deployed key. A fresh validation should return `already-normalized`. To repeat
+with its deployed key. After archiving an empty tenant, a fresh validation should return
+`already-normalized`. After forced deletion, the same target should return `already-deleted`. To repeat
 a standalone run, retain the prior report and remove its completed Job before using
 `kubectl create` again. Keep the apply override out of routine Helm upgrades. Tenant
 creation caps and the bootstrap identity for future provisioning are separate settings.

@@ -1,9 +1,17 @@
-{{- $defaults := dict "enabled" false "apply" false "strategy" "archive-empty-tenant" "planDigest" "" "projectKeySecret" (dict "name" "" "key" "COMPOSIO_API_KEY") }}
+{{- $defaults := dict "enabled" false "apply" false "force" false "targetId" "" "strategy" "archive-empty-tenant" "planDigest" "" "projectKeySecret" (dict "name" "" "key" "COMPOSIO_API_KEY") }}
 {{- $migration := mergeOverwrite $defaults ((.Values.apollo.singleTenant | default dict).gleanMigration | default dict) }}
 {{- if not (and (kindIs "bool" $migration.enabled) (kindIs "bool" $migration.apply)) }}
 {{- fail "gleanMigration.enabled and gleanMigration.apply must be booleans" }}
 {{- end }}
 {{- if $migration.enabled }}
+{{- if not (and (kindIs "bool" $migration.force) (kindIs "string" $migration.targetId)) }}
+{{- fail "gleanMigration.force must be a boolean and targetId must be a string" }}
+{{- end }}
+{{- if or $migration.force $migration.targetId }}
+{{- if not (and $migration.force (eq $migration.strategy "find-org-by-key") (regexMatch "^[^[:space:]]+$" $migration.targetId)) }}
+{{- fail "Targeted deletion requires strategy=find-org-by-key, force=true and one exact targetId" }}
+{{- end }}
+{{- end }}
 {{- if not (has $migration.strategy (list "archive-empty-tenant" "find-org-by-key" "historical-pair" "single-org-by-api-key" "cleanup")) }}
 {{- fail "gleanMigration.strategy must be archive-empty-tenant or find-org-by-key" }}
 {{- end }}
@@ -93,6 +101,12 @@ spec:
                   key: {{ required "gleanMigration.projectKeySecret.key is required" $migration.projectKeySecret.key | quote }}
             - name: MIGRATION_STRATEGY
               value: {{ $migration.strategy | quote }}
+            {{- if $migration.force }}
+            - name: MIGRATION_FORCE
+              value: "true"
+            - name: MIGRATION_TARGET_ID
+              value: {{ $migration.targetId | quote }}
+            {{- end }}
             {{- if $useExpectedPlan }}
             - name: EXPECTED_PLAN
               value: {{ $migration.planDigest | quote }}
