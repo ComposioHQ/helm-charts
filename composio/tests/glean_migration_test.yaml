@@ -23,11 +23,27 @@ tests:
           value: {name: composio-composio-secrets, key: COMPOSIO_API_KEY}
       - contains:
           path: spec.template.spec.containers[0].env
+          content: {name: MIGRATION_STRATEGY, value: archive-empty-tenant}
+  - it: accepts the strategy setting from Glean .47
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+      apollo.singleTenant.gleanMigration.strategy: historical-pair
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
           content: {name: MIGRATION_STRATEGY, value: historical-pair}
-  - it: uses the selected key Secret and starts the single-org strategy in dry-run
+  - it: accepts the key lookup setting from Glean .47
     set:
       apollo.singleTenant.gleanMigration.enabled: true
       apollo.singleTenant.gleanMigration.strategy: single-org-by-api-key
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MIGRATION_STRATEGY, value: single-org-by-api-key}
+  - it: uses the selected key Secret and starts find-org-by-key in dry-run
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+      apollo.singleTenant.gleanMigration.strategy: find-org-by-key
       apollo.singleTenant.gleanMigration.projectKeySecret: {name: selected-org, key: project-key}
     asserts:
       - contains:
@@ -35,7 +51,7 @@ tests:
           content: {name: MIGRATION_MODE, value: dry-run}
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: MIGRATION_STRATEGY, value: single-org-by-api-key}
+          content: {name: MIGRATION_STRATEGY, value: find-org-by-key}
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: DEPLOYED_PROJECT_KEY, valueFrom: {secretKeyRef: {name: selected-org, key: project-key}}}
@@ -45,7 +61,7 @@ tests:
       apollo.singleTenant.gleanMigration.strategy: unknown
     asserts:
       - failedTemplate:
-          errorMessage: gleanMigration.strategy must be historical-pair or single-org-by-api-key
+          errorMessage: gleanMigration.strategy must be archive-empty-tenant or find-org-by-key
   - it: rejects apply without a reviewed plan
     set:
       apollo.singleTenant.gleanMigration.enabled: true

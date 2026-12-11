@@ -2,8 +2,8 @@ apiVersion: v2
 name: composio
 description: A Helm chart for Composio
 type: application
-version: "0.2.87-glean.47"
-appVersion: "0.2.87-glean.47"
+version: "0.2.87-glean.48"
+appVersion: "0.2.87-glean.48"
 dependencies:
   - name: temporal
     alias: temporal

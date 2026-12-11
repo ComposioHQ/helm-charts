@@ -459,6 +459,7 @@ apollo:
   singleTenant:
     gleanMigration:
       enabled: true
+      strategy: archive-empty-tenant
       projectKeySecret:
         name: glean-client-credentials  # Use this installation's Secret name.
         key: COMPOSIO_API_KEY
@@ -487,7 +488,7 @@ apollo:
   singleTenant:
     gleanMigration:
       enabled: true
-      strategy: single-org-by-api-key
+      strategy: find-org-by-key
       projectKeySecret:
         name: glean-client-credentials
         key: COMPOSIO_API_KEY
@@ -501,10 +502,10 @@ and lists the other organizations, projects and key IDs in `otherOrgs`. An unkno
 or revoked key, data outside the selected organization, or customer data in two
 projects requires manual review.
 
-The default `historical-pair` strategy has three successful results.
+The default `archive-empty-tenant` strategy has three successful results.
 
 - `already-normalized` means the installation has one organization and one project.
-- `keep-existing-projects` means the alternate project in the historical legacy/identify
+- `keep-existing-projects` means the alternate project in the legacy/identify
   pair has an active key and zero active auth configs and connected accounts. Both
   projects and their keys stay active. The dry-run completes the check.
 - `archive-empty-tenant` identifies an empty alternate with no active key. Review the
