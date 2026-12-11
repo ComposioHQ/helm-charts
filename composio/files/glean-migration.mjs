@@ -256,6 +256,17 @@ async function planBulkDeletion(tx, owner, keep, summary) {
   return { action: "hard-delete", keep, organizations: Array.from(organizations), projects: affected };
 }
 
+// The table first referenced the internal project id, then moved to the public nanoId.
+// Match the declared project FK so an access rule is scoped by its owning project.
+function toolkitAccessOwnership(edges) {
+  const refs = edges.filter(e => e.child === "public.custom_toolkit_access" && e.parent === "public.projects");
+  if (refs.length === 1) {
+    if (refs[0].predicate === 'c.project_nano_id = p."nanoId"') return 'project_nano_id IN (SELECT "nanoId" FROM target_projects)';
+    if (refs[0].predicate === "c.project_id = p.id") return "project_id IN (SELECT id FROM target_projects)";
+  }
+  throw new ValidationError("Unrecognized project foreign key on public.custom_toolkit_access");
+}
+
 // Each predicate declares ownership, independently of ON DELETE CASCADE. A row
 // outside these sets must never be deleted. The one permitted SET NULL is counted below.
 function deletionScopes() {
@@ -269,6 +280,7 @@ function deletionScopes() {
     ["public.auth_configs", "target_configs", project],
     ["public.connected_accounts", "target_accounts", `(${project} OR ("projectId" IS NULL AND "authConfigId" IN (SELECT id FROM target_configs)))`],
     ["public.project_api_keys", "target_keys", project],
+    ["public.custom_toolkit_access", "target_toolkit_access", toolkitAccessOwnership],
     ["public.user_org_mapping", "target_members", org],
     ["public.org_api_keys", "target_org_keys", '"userOrgMappingId" IN (SELECT id FROM target_members)'],
     ["public.invite_codes", "target_invites", '"inviterUserOrgMappingId" IN (SELECT id FROM target_members)'],
@@ -338,7 +350,7 @@ async function prepareHardDelete(tx, plan, apply) {
   // Every CTE uses the same transaction snapshot. Physical tuple identifiers
   // are used only within a single statement, including the table OID for partitions.
   const ctes = 'WITH ' + scopes.map(([rel, name, where]) =>
-    `${name} AS NOT MATERIALIZED (SELECT t.*, t.tableoid AS _gln_table, t.ctid AS _gln_row FROM ${rel} t WHERE ${where})`
+    `${name} AS NOT MATERIALIZED (SELECT t.*, t.tableoid AS _gln_table, t.ctid AS _gln_row FROM ${rel} t WHERE ${typeof where === "function" ? where(edges) : where})`
   ).join(', ');
   const run = sql => tx.unsafe(ctes + ' ' + sql, params);
   const counts = await run(scopes.map(([rel, name]) =>
