@@ -68,7 +68,7 @@ beforeEach(async () => {
 });
 
 const apply = planDigest => migrate({ ...env, MIGRATION_MODE: "apply", EXPECTED_PLAN: planDigest });
-const singleOrg = (overrides = {}) => migrate({ ...env, MIGRATION_STRATEGY: "single-org-by-api-key", ...overrides });
+const singleOrg = (overrides = {}) => migrate({ ...env, MIGRATION_STRATEGY: "find-org-by-key", ...overrides });
 async function addAlternateKey() {
   const alternateHash = createHmac("sha256", fingerprint).update("fixture-alternate-key").digest("hex");
   await db`INSERT INTO project_api_keys(id,"projectId","orgMemberId","hashedKey") VALUES ('k2','p2','u2',${alternateHash})`;
@@ -77,10 +77,11 @@ async function addAlternateKey() {
   });
 }
 
-test("cleanup accepts the reviewed plan digest from Glean .47", async () => {
+test("archive-empty-tenant accepts the reviewed plan digest from Glean .47", async () => {
   const previous = await migrate({ ...env, MIGRATION_STRATEGY: "historical-pair" });
   const digest = createHash("sha256").update(JSON.stringify({ version: 1, plan: previous.plan })).digest("hex");
-  const cleanup = { ...env, MIGRATION_STRATEGY: "cleanup" };
+  const cleanup = { ...env, MIGRATION_STRATEGY: "archive-empty-tenant" };
+  expect((await migrate({ ...env, MIGRATION_STRATEGY: "cleanup" })).planDigest).toBe(digest);
   expect((await migrate(cleanup)).planDigest).toBe(digest);
   expect(previous.planDigest).toBe(digest);
   const applied = await migrate({ ...cleanup, MIGRATION_MODE: "apply", EXPECTED_PLAN: digest });
@@ -257,6 +258,10 @@ test("each supplied key selects its own organization in a read-only preview", as
   await db`INSERT INTO orgs(id,"nanoId",name) VALUES ('o3','ok_third','third')`;
   snapshot.organisations.push({ org_id: "ok_third", projects: [] });
   const first = await singleOrg();
+  expect(await singleOrg({ MIGRATION_STRATEGY: "single-org-by-api-key" })).toEqual(first);
+  const previousDigest = createHash("sha256")
+    .update(JSON.stringify({ version: 1, strategy: "single-org-by-api-key", plan: first.plan })).digest("hex");
+  expect(first.planDigest).toBe(previousDigest);
   const second = await singleOrg({ DEPLOYED_PROJECT_KEY: "fixture-alternate-key" });
   expect(first.plan.keep).toEqual({ org: "ok_live", project: "pr_live", keyId: "k1" });
   expect(first.plan.otherOrgs).toEqual([

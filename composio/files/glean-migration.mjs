@@ -97,7 +97,7 @@ async function occupiedReferences(tx, refs, ids) {
   return [...new Set(blockers)];
 }
 
-async function validate(tx, snapshot, deployedHash, refs, strategy) {
+async function validate(tx, snapshot, deployedHash, refs, findOrgByKey) {
   const orgs = await tx`
     SELECT o.id, o."nanoId" AS nano, o.name, o.plan,
            -- Match the org creation cutoffs in Glean Apollo's getOrgBasedDefaults.
@@ -167,7 +167,7 @@ async function validate(tx, snapshot, deployedHash, refs, strategy) {
   const keepOrg = orgs.find(o => o.id === survivor.org);
   check(keepOrg.has_admin, "Organization behind the deployed key has no active administrator");
   const keep = { org: keepOrg.nano, project: survivor.nano, keyId: deployed[0].id };
-  if (strategy === "single-org-by-api-key") {
+  if (findOrgByKey) {
     check(projects.every(p => p.org === keepOrg.id || (p.configs === 0 && p.accounts === 0)),
       "Customer data belongs to an organization other than the one selected by the API key");
     if (orgs.length === 1) return { action: "already-single-org", keep };
@@ -208,9 +208,9 @@ async function validate(tx, snapshot, deployedHash, refs, strategy) {
 }
 
 export async function migrate(env) {
-  const configuredStrategy = env.MIGRATION_STRATEGY ?? "cleanup";
-  const strategy = configuredStrategy === "historical-pair" ? "cleanup" : configuredStrategy;
-  check(["cleanup", "single-org-by-api-key"].includes(strategy), "Invalid migration strategy");
+  const strategy = env.MIGRATION_STRATEGY ?? "archive-empty-tenant";
+  const findOrgByKey = ["find-org-by-key", "single-org-by-api-key"].includes(strategy);
+  check(findOrgByKey || ["archive-empty-tenant", "historical-pair", "cleanup"].includes(strategy), "Invalid migration strategy");
   const apply = env.MIGRATION_MODE === "apply";
   check(apply || env.MIGRATION_MODE === "dry-run", "Invalid migration mode");
   for (const key of ["APOLLO_URL", "DATABASE_URL", "ADMIN_TOKEN", "SIGNING_SECRET", "DEPLOYED_PROJECT_KEY"]) {
@@ -245,9 +245,11 @@ export async function migrate(env) {
         relations.add("self_hosted.recoverable_project_api_keys");
         await tx.unsafe(`LOCK TABLE ${[...relations].sort().join(", ")} IN SHARE MODE`);
       }
-      const plan = await validate(tx, snapshot, deployedHash, refs, strategy);
+      const plan = await validate(tx, snapshot, deployedHash, refs, findOrgByKey);
       check(!apply || plan.action !== "select-single-org", "The selected organization plan is read-only");
-      const digest = sha256(JSON.stringify(strategy === "cleanup" ? { version: 1, plan } : { version: 1, strategy, plan }));
+      // Keep the .47 digest format so the same plan retains its reviewed digest across upgrades.
+      const digestInput = findOrgByKey ? { version: 1, strategy: "single-org-by-api-key", plan } : { version: 1, plan };
+      const digest = sha256(JSON.stringify(digestInput));
       if (apply && plan.action !== "already-normalized" && plan.action !== "already-single-org") {
         check(digest === env.EXPECTED_PLAN, "Live plan differs from reviewed dry-run");
       }
