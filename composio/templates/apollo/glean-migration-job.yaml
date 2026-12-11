@@ -4,8 +4,14 @@
 {{- fail "gleanMigration.enabled and gleanMigration.apply must be booleans" }}
 {{- end }}
 {{- if $migration.enabled }}
-{{- if not (has $migration.strategy (list "archive-empty-tenant" "find-org-by-key" "historical-pair" "single-org-by-api-key" "cleanup")) }}
-{{- fail "gleanMigration.strategy must be archive-empty-tenant or find-org-by-key" }}
+{{- if hasKey $migration "force" }}
+{{- fail "Remove gleanMigration.force and preview the migration with apply=false." }}
+{{- end }}
+{{- if and (hasKey $migration "targetId") (not (deepEqual $migration.targetId "")) }}
+{{- fail "gleanMigration.targetId is no longer supported. Remove it and run a fresh dry run with apply=false to see all targets selected by the API key." }}
+{{- end }}
+{{- if not (has $migration.strategy (list "archive-empty-tenant" "keep-org-by-key" "find-org-by-key" "historical-pair" "single-org-by-api-key" "cleanup")) }}
+{{- fail "gleanMigration.strategy must be archive-empty-tenant, find-org-by-key or keep-org-by-key" }}
 {{- end }}
 {{- $useExpectedPlan := and $migration.apply (not (deepEqual $migration.planDigest "")) }}
 {{- if and $useExpectedPlan (not (and (kindIs "string" $migration.planDigest) (regexMatch "^[a-f0-9]{64}$" $migration.planDigest))) }}

@@ -449,58 +449,76 @@ contain Bun with PostgreSQL support and the running Apollo must serve the Glean
 credential in one request. For a cluster that has hit the Apollo heap limit on this
 endpoint, confirm diagnostic capacity before running the Job.
 
-Create `glean-validation.yaml` with the Secret reference that backs Glean's current
-client traffic. The Job also reads the core Secret's admin token and signing secret,
-and reads `POSTGRES_URL` from that Secret by default. To give the Job separate database
-credentials, set `apollo.dbInit.databaseSecret.name` and `apollo.dbInit.databaseSecret.key`.
+#### Keep the organization selected by the API key
+
+Use `keep-org-by-key` on a chart version that includes it. The published
+`0.2.87-glean.49` chart does not have this strategy. Its `find-org-by-key`
+lookup remains read-only on upgrade.
+
+Supply the **active project API key used by this installation’s client traffic**
+through a Secret in the release namespace. That key is the only tenant input.
+The Job keeps the organization that owns the key and **every project in that
+organization**, including siblings with their own keys. Active and archived
+projects retain their existing state. The Job automatically selects every other
+organization and its projects for permanent deletion, including archived
+organizations and organizations with no projects.
+
+Save the following as `glean-validation.yaml`. Use the name and field of the
+existing Secret. If you only have the key in a local file, you can create a
+Secret once using `kubectl create secret generic glean-client-credentials -n composio --from-file=COMPOSIO_API_KEY=/path/to/project-key`.
+The file should contain only the key, without a trailing newline. Keep the key
+out of Helm values, release history, and shell command arguments.
 
 ```yaml
 apollo:
   singleTenant:
     gleanMigration:
       enabled: true
-      strategy: archive-empty-tenant
+      strategy: keep-org-by-key
+      apply: false
       projectKeySecret:
-        name: glean-client-credentials  # Use this installation's Secret name.
-        key: COMPOSIO_API_KEY
+        name: glean-client-credentials  # Your Secret name
+        key: COMPOSIO_API_KEY           # Field holding the active project API key
 ```
 
-From the repository root, render just the Job. In this example the existing Helm release
-and Kubernetes namespace are both named `composio`. Use the actual deployed image in
-`installation-values.yaml` (`apollo.image.imageName` accepts its full reference).
+Use the installation’s existing Helm release name, namespace, values and registry
+settings with the new chart. The migration Job reads the chart’s Apollo admin and
+signing credentials and the database URL from the core Secret. If the installation
+has separate migration database credentials, use its existing
+`apollo.dbInit.databaseSecret` settings.
+
+On a Replicated Helm install, add `-f glean-validation.yaml` to the Helm upgrade
+for this version. Read the Job log (shown here for release and namespace `composio`).
 
 ```bash
-helm template composio composio/ -n composio -f installation-values.yaml -f glean-validation.yaml \
-  --show-only templates/apollo/glean-migration-job.yaml | kubectl create -n composio -f -
-kubectl logs -n composio -f job/composio-gln-check
+kubectl logs -n composio job/composio-gln-check
 ```
 
-A dry-run uses a read-only PostgreSQL transaction. The report identifies the project
-behind the supplied key, checks live credential decryption and prints the project IDs,
-key IDs and credential counts. The `keep` field identifies its organization, project
-and key ID.
+The dry run uses a read-only PostgreSQL transaction. Check these fields before apply.
 
-To select the one organization to keep using a specific project API key, use this
-validation configuration with the same render and run commands.
+- `keep.org` identifies the organization that will remain. `keep.project` identifies
+  the project whose key you supplied. All siblings in that organization remain.
+- `organizations` and `projects` list everything selected for deletion. The log
+  reports auth config and connected account counts and how many credentials Apollo
+  could not decrypt. A missing decryption count appears as `null`. Customer data
+  or decryption failures in a project selected for deletion do not exclude it.
+- `rowsToDelete` counts physical rows per PostgreSQL table, including archived rows
+  and revoked keys. `cliSessionsToUnlink` counts user CLI sessions that will
+  lose their link to a deleted project.
 
-```yaml
-apollo:
-  singleTenant:
-    gleanMigration:
-      enabled: true
-      strategy: find-org-by-key
-      projectKeySecret:
-        name: glean-client-credentials
-        key: COMPOSIO_API_KEY
-```
+**Apply permanently deletes the listed organizations and their owned records from
+Apollo’s database in one transaction.** Shared users and audit history remain.
+Provider tokens, external storage and backups are outside the Job’s scope.
+If the key cannot be verified, or a foreign key would cause an unplanned change
+outside the deletion set, the Job stops without committing any deletions.
 
-The Secret entry must contain an active project API key whose owner is an active
-member of the selected organization. The Job reports `already-single-org` if only
-that organization is active, including when it has multiple projects. Otherwise the
-read-only `select-single-org` preview reports the selected organization in `keep.org`
-and lists the other organizations, projects and key IDs in `otherOrgs`. An unknown
-or revoked key, data outside the selected organization, or customer data in two
-projects requires manual review.
+Confirm `keep.org` and the full removal list, and make sure you have a usable backup.
+Use the same Secret and validation values for [apply](#apply-the-migration).
+Apply rebuilds the scope from the current key and live database under locks.
+If the key or inventory changes, the organizations affected can change too.
+After success, a repeat dry run with the same key returns `already-single-org`.
+
+#### Archive an empty tenant
 
 The default `archive-empty-tenant` strategy has three successful results.
 
@@ -518,11 +536,13 @@ key. Data in both projects requires manual review. Zero auth configs and connect
 accounts are valid for Glean-managed auth. A legacy hash-only key can authenticate
 even when it has no recoverable ciphertext.
 
-Schedule a quiet window for tenant writes. To apply after validation, use the
-same release, namespace, project key and `archive-empty-tenant` strategy. Create a
-separate `glean-apply.yaml` with the single override below. Apply checks the live
-installation again under database locks and archives only a currently eligible
-empty tenant. A keyed alternate stays active and split customer data stops the job.
+#### Apply the migration
+
+Schedule a quiet window for tenant writes. Keep the same release, namespace, Secret,
+strategy and validation values. Create a separate `glean-apply.yaml` containing only
+the override below. The Job checks the live installation under database locks.
+With `keep-org-by-key`, apply permanently deletes all organizations other than the one identified by the key.
+An `archive-empty-tenant` apply archives only a currently eligible empty tenant.
 
 ```yaml
 apollo:
@@ -531,15 +551,15 @@ apollo:
       apply: true
 ```
 
+For a Replicated Helm installation, run the same Helm upgrade used for the dry
+run and add `-f glean-apply.yaml` **after** `-f glean-validation.yaml`.
+
 ```bash
-helm template composio composio/ -n composio -f installation-values.yaml \
-  -f glean-validation.yaml -f glean-apply.yaml \
-  --show-only templates/apollo/glean-migration-job.yaml | kubectl create -n composio -f -
-kubectl logs -n composio -f job/composio-gln-apply
+kubectl logs -n composio job/composio-gln-apply
 ```
 
-Verify that Glean can still list its expected auth configs and use an existing connection
-with its deployed key. A fresh validation should return `already-normalized`. To repeat
-a standalone run, retain the prior report and remove its completed Job before using
-`kubectl create` again. Keep the apply override out of routine Helm upgrades. Tenant
-creation caps and the bootstrap identity for future provisioning are separate settings.
+Verify that Glean can still list its expected auth configs and use an existing
+connection with its client key. For `keep-org-by-key`, rerun with `apply: false`
+and confirm `already-single-org`. After archiving an empty tenant, confirm
+`already-normalized`. Disable the Job and remove the apply override from routine
+upgrades. Tenant creation caps and the bootstrap identity for future provisioning are separate settings.

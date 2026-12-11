@@ -118,9 +118,9 @@ apollo:
     gleanMigration:
       # -- Render a one-off Job to validate this Glean installation.
       enabled: false
-      # -- Use archive-empty-tenant to check whether an empty tenant can be archived, or find-org-by-key to look up the organization that owns the supplied project API key.
+      # -- Use archive-empty-tenant to check whether an empty tenant can be archived, find-org-by-key for read-only lookup, or keep-org-by-key for permanent deletion outside the API key’s organization.
       strategy: archive-empty-tenant
-      # -- Apply the eligible archive found by live validation under database locks.
+      # -- Apply the selected strategy after rechecking the live data under database locks.
       apply: false
       projectKeySecret:
         # -- Secret holding the input project API key. Defaults to secret.name.
