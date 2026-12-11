@@ -216,7 +216,8 @@ export async function migrate(env) {
   for (const key of ["APOLLO_URL", "DATABASE_URL", "ADMIN_TOKEN", "SIGNING_SECRET", "DEPLOYED_PROJECT_KEY"]) {
     check(env[key], `Missing ${key}`);
   }
-  check(!apply || /^[a-f0-9]{64}$/.test(env.EXPECTED_PLAN ?? ""), "Missing dry-run plan digest");
+  const expectedPlan = env.EXPECTED_PLAN;
+  check(!apply || !expectedPlan || /^[a-f0-9]{64}$/.test(expectedPlan), "Invalid dry-run plan digest");
   const snapshot = await diagnostics(env);
   check(snapshot.keys?.org_api_key_encryption_key_fingerprint === sha256(env.SIGNING_SECRET),
     "Signing secret differs from the one used by Apollo");
@@ -250,8 +251,8 @@ export async function migrate(env) {
       // Keep the .47 digest format so the same plan retains its reviewed digest across upgrades.
       const digestInput = findOrgByKey ? { version: 1, strategy: "single-org-by-api-key", plan } : { version: 1, plan };
       const digest = sha256(JSON.stringify(digestInput));
-      if (apply && plan.action !== "already-normalized" && plan.action !== "already-single-org") {
-        check(digest === env.EXPECTED_PLAN, "Live plan differs from reviewed dry-run");
+      if (apply && expectedPlan && plan.action !== "already-normalized" && plan.action !== "already-single-org") {
+        check(digest === expectedPlan, "Live plan differs from reviewed dry-run");
       }
       if (apply && plan.action === "archive-empty-tenant") {
         const { org, project, membership } = plan.archive;

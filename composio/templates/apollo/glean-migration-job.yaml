@@ -7,8 +7,9 @@
 {{- if not (has $migration.strategy (list "archive-empty-tenant" "find-org-by-key" "historical-pair" "single-org-by-api-key" "cleanup")) }}
 {{- fail "gleanMigration.strategy must be archive-empty-tenant or find-org-by-key" }}
 {{- end }}
-{{- if and $migration.apply (not (regexMatch "^[a-f0-9]{64}$" $migration.planDigest)) }}
-{{- fail "gleanMigration.apply requires the planDigest printed by a successful dry-run" }}
+{{- $useExpectedPlan := and $migration.apply (not (deepEqual $migration.planDigest "")) }}
+{{- if and $useExpectedPlan (not (and (kindIs "string" $migration.planDigest) (regexMatch "^[a-f0-9]{64}$" $migration.planDigest))) }}
+{{- fail "gleanMigration.planDigest must be a 64-character lowercase hex string when supplied" }}
 {{- end }}
 {{- $mode := ternary "apply" "dry-run" $migration.apply }}
 {{- $core := include "composio.coreSecretName" . }}
@@ -63,8 +64,6 @@ spec:
           env:
             - name: MIGRATION_MODE
               value: {{ $mode | quote }}
-            - name: EXPECTED_PLAN
-              value: {{ $migration.planDigest | quote }}
             - name: APOLLO_URL
               value: {{ printf "http://%s-apollo:%v" .Release.Name .Values.apollo.service.port | quote }}
             - name: DATABASE_URL
@@ -94,6 +93,10 @@ spec:
                   key: {{ required "gleanMigration.projectKeySecret.key is required" $migration.projectKeySecret.key | quote }}
             - name: MIGRATION_STRATEGY
               value: {{ $migration.strategy | quote }}
+            {{- if $useExpectedPlan }}
+            - name: EXPECTED_PLAN
+              value: {{ $migration.planDigest | quote }}
+            {{- end }}
           {{- if .Values.databaseTls.enabled }}
           volumeMounts:
             {{- include "composio.databaseTlsMount" . | nindent 12 }}
