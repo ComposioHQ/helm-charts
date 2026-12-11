@@ -1,4 +1,4 @@
-// Run with Bun against a disposable PostgreSQL server, using a login with CREATEDB.
+// Run with Bun against a disposable PostgreSQL server, using a login with CREATEDB and CREATEROLE.
 import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { SQL } from "bun";
 import { createHash, createHmac, randomUUID } from "node:crypto";
@@ -515,6 +515,89 @@ test("a cross-project account blocks cascade deletion of its auth config, includ
   await expect(singleOrg()).rejects.toThrow(/outside|cross.project|another project|scope|ownership/i);
   await expect(applyByKey()).rejects.toThrow(/outside|cross.project|another project|scope|ownership/i);
   expect(await physicalInventory()).toEqual(before);
+});
+
+test("tool execution logs use internal project IDs and retain logs from every project in the kept organization", async () => {
+  await db`CREATE TABLE self_hosted.tool_execution_logs_self_hosted (
+    id text PRIMARY KEY, "projectId" text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    "connectedAccountId" text REFERENCES connected_accounts(id) ON DELETE CASCADE)`;
+  try {
+    await db.unsafe(`
+      CREATE INDEX ON self_hosted.tool_execution_logs_self_hosted ("projectId");
+      -- The kept sibling's internal ID is the active target's public ID.
+      -- The archived target's internal ID is the key project's public ID.
+      INSERT INTO projects(id,"nanoId","orgId",deleted) VALUES
+        ('pr_duplicate','p2','o1',true), ('pr_live','pr_archived','o2',true);
+      INSERT INTO connected_accounts(id,"projectId") VALUES ('target-account','p2');
+      INSERT INTO self_hosted.tool_execution_logs_self_hosted VALUES
+        ('keep-key','p1',NULL),('keep-sibling','pr_duplicate','target-account'),
+        ('remove-active','p2','target-account'),('remove-archived','pr_live',NULL);
+    `).simple();
+    const readLogs = () => db`SELECT * FROM self_hosted.tool_execution_logs_self_hosted ORDER BY id`;
+    const crossProject = await readLogs();
+    // Removing this account would cascade to a log owned by a kept project.
+    await expect(singleOrg()).rejects.toThrow(/outside the target in self_hosted\.tool_execution_logs_self_hosted/);
+    await expect(applyByKey()).rejects.toThrow(/outside the target in self_hosted\.tool_execution_logs_self_hosted/);
+    expect(await readLogs()).toEqual(crossProject);
+    await db`UPDATE self_hosted.tool_execution_logs_self_hosted SET "connectedAccountId" = NULL WHERE id = 'keep-sibling'`;
+    // Include enough distinct project IDs to exercise batched lookups.
+    await db`INSERT INTO projects(id,"nanoId","orgId")
+      SELECT 'bulk-' || n,'pr_bulk_' || n,'o2' FROM generate_series(1,129) AS n`;
+    await db`INSERT INTO self_hosted.tool_execution_logs_self_hosted(id,"projectId")
+      SELECT 'log-' || n,'bulk-' || n FROM generate_series(1,129) AS n`;
+    const before = await readLogs();
+    const { plan } = await singleOrg();
+    expect(plan.rowsToDelete["self_hosted.tool_execution_logs_self_hosted"]).toBe(131);
+    expect(await readLogs()).toEqual(before);
+    expect((await applyByKey()).plan).toEqual(plan);
+    expect(await readLogs()).toEqual(before.filter(log => ["keep-key", "keep-sibling"].includes(log.id)));
+  } finally {
+    await db`DROP TABLE self_hosted.tool_execution_logs_self_hosted`;
+  }
+});
+
+test("bulk apply preserves audit history when the migration login has only SELECT on audit_logs", async () => {
+  const role = "glean_audit_test_" + randomUUID().replaceAll("-", "");
+  const password = randomUUID();
+  const url = new URL(testUrl);
+  url.username = role;
+  url.password = password;
+  await db.unsafe(`CREATE ROLE ${role} LOGIN PASSWORD '${password}'`);
+  try {
+    await db.unsafe(`
+      GRANT USAGE ON SCHEMA public, self_hosted TO ${role};
+      GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public, self_hosted TO ${role};
+      CREATE TABLE audit_logs (event text PRIMARY KEY, org_id text, project_id text);
+      GRANT SELECT ON audit_logs TO ${role};
+      INSERT INTO audit_logs VALUES ('keep','ok_live','pr_live'),('history','ok_duplicate','pr_duplicate');
+    `).simple();
+    const readHistory = () => db`SELECT * FROM audit_logs ORDER BY event`;
+    const before = await readHistory();
+    expect(await db`SELECT has_table_privilege(${role}, 'audit_logs', 'SELECT') AS readable,
+      has_table_privilege(${role}, 'audit_logs', 'UPDATE,DELETE,TRUNCATE') AS writable`)
+      .toEqual([{ readable: true, writable: false }]);
+    const { plan } = await singleOrg({ DATABASE_URL: url.href });
+    expect(plan.rowsToDelete["public.audit_logs"]).toBeUndefined();
+    expect((await applyByKey({ DATABASE_URL: url.href })).plan).toEqual(plan);
+    expect(await db`SELECT id FROM orgs`).toEqual([{ id: "o1" }]);
+    expect(await db`SELECT id FROM projects`).toEqual([{ id: "p1" }]);
+    expect(await readHistory()).toEqual(before);
+  } finally {
+    await db.unsafe(`DROP TABLE IF EXISTS audit_logs; DROP OWNED BY ${role}; DROP ROLE ${role}`).simple();
+  }
+});
+
+test("an audit_logs foreign key to a targeted project still blocks cascade deletion", async () => {
+  await db`CREATE TABLE audit_logs (event text PRIMARY KEY, project_id text REFERENCES projects("nanoId") ON DELETE CASCADE)`;
+  try {
+    await db`INSERT INTO audit_logs VALUES ('history','pr_duplicate')`;
+    await expect(singleOrg()).rejects.toThrow(/outside the target in public\.audit_logs/);
+    await expect(applyByKey()).rejects.toThrow(/outside the target in public\.audit_logs/);
+    expect(await db`SELECT event, project_id FROM audit_logs`).toEqual([{ event: "history", project_id: "pr_duplicate" }]);
+    expect(await db`SELECT id FROM projects ORDER BY id`).toEqual([{ id: "p1" }, { id: "p2" }]);
+  } finally {
+    await db`DROP TABLE audit_logs`;
+  }
 });
 
 test("a descendant FK outside the migration blocks deletion before PostgreSQL can clear it", async () => {
