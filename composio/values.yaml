@@ -122,7 +122,7 @@ apollo:
       strategy: archive-empty-tenant
       # -- Apply the eligible archive or named deletion after rechecking it under database locks.
       apply: false
-      # -- With find-org-by-key, set the exact public project or organization ID to preview soft deletion even if it contains customer data. Leave empty for lookup only.
+      # -- With find-org-by-key, set the exact public project or organization ID to preview permanent deletion, including customer data and archived rows. Leave empty for lookup only.
       targetId: ""
       projectKeySecret:
         # -- Secret holding the input project API key. Defaults to secret.name.

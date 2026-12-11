@@ -245,52 +245,154 @@ async function planTargetDeletion(tx, targetId, keep, projects, summary) {
   check(targets.length === 1, "targetId must match exactly one existing project or organization");
   const [{ kind, id, deleted }] = targets;
   const target = { type: kind, id: targetId };
-  if (deleted) return { action: "already-deleted", keep, target };
-
   const isOrg = kind === "organization";
-  const children = projects.filter(p => isOrg ? p.org === id : p.id === id);
-  if (!isOrg) {
-    check(projects.some(p => p.org === children[0].org && p.id !== id),
+  const children = await tx`SELECT p."nanoId" AS project, o."nanoId" AS org, p.deleted, p."orgId", o.deleted AS org_deleted,
+      (SELECT count(*)::int FROM public.auth_configs a WHERE a."projectId" = p.id AND NOT a.deleted) AS configs,
+      (SELECT count(*)::int FROM public.connected_accounts a WHERE ${accountsForProject(tx, tx`p.id`)}) AS accounts,
+      ARRAY(SELECT k.id FROM public.project_api_keys k WHERE k."projectId" = p.id AND NOT k.deleted
+            AND k."deletedAt" IS NULL ORDER BY k.id) AS key_ids
+    FROM public.projects p JOIN public.orgs o ON o.id = p."orgId"
+    WHERE (${isOrg} AND o.id = ${id}) OR (NOT ${isOrg} AND p.id = ${id}) ORDER BY p."nanoId"`;
+  if (!isOrg && !deleted && !children[0].org_deleted) {
+    check(projects.some(p => p.org === children[0].orgId && p.id !== id),
       "This is the last active project in its organization. To delete both, target the organization explicitly");
   }
-  const childIds = new Set(children.map(p => p.nano));
-  // Keep the serialized field order for callers that pin the optional plan digest.
-  const affected = summary.filter(p => childIds.has(p.project)).map(p => ({
-    org: p.org, project: p.project, authConfigs: p.authConfigs, connectedAccounts: p.connectedAccounts,
-    projectKeyIds: p.keys.map(k => k.id),
-    invalidAuthConfigs: p.invalidAuthConfigs, invalidConnectedAccounts: p.invalidConnectedAccounts,
-  }));
+  const affected = children.map(child => {
+    const p = summary.find(item => item.project === child.project);
+    return {
+      org: child.org, project: child.project, archived: child.deleted,
+      authConfigs: child.configs, connectedAccounts: child.accounts, projectKeyIds: child.key_ids,
+      invalidAuthConfigs: p?.invalidAuthConfigs ?? null, invalidConnectedAccounts: p?.invalidConnectedAccounts ?? null,
+    };
+  });
   const [orgImpact] = isOrg ? await tx`
     SELECT (SELECT count(*)::int FROM public.user_org_mapping WHERE "orgId" = ${id} AND "deletedAt" IS NULL) AS memberships,
            (SELECT count(*)::int FROM public.org_api_keys k JOIN public.user_org_mapping m ON m.id = k."userOrgMappingId"
             WHERE m."orgId" = ${id} AND k."deletedAt" IS NULL) AS "orgKeys"` : [];
-  return { action: "force-delete", keep, target, projects: affected, ...orgImpact };
+  return { action: "hard-delete", keep, target, projects: affected, ...orgImpact };
 }
 
-async function applyTargetDeletion(tx, plan) {
-  for (const project of plan.projects) {
-    const [{ id }] = await tx`SELECT id FROM public.projects WHERE "nanoId" = ${project.project} AND NOT deleted`;
-    await tx`UPDATE public.connected_accounts a SET deleted = true, enabled = false, "updatedAt" = now()
-             WHERE ${accountsForProject(tx, tx`${id}::text`)}`;
-    await tx`UPDATE public.auth_configs SET deleted = true, enabled = false, "updatedAt" = now()
-             WHERE "projectId" = ${id} AND NOT deleted`;
-    await tx`UPDATE public.project_api_keys SET deleted = true, "deletedAt" = now(), "updatedAt" = now()
-             WHERE "projectId" = ${id} AND NOT deleted AND "deletedAt" IS NULL`;
-    const rows = await tx`UPDATE public.projects SET deleted = true, "updatedAt" = now()
-                          WHERE id = ${id} AND NOT deleted RETURNING id`;
-    check(rows.length === 1, "Project deletion did not match the plan");
+// Each predicate declares ownership, independently of ON DELETE CASCADE. A row
+// outside these sets must never be deleted. The one permitted SET NULL is counted below.
+function deletionScopes(isOrg) {
+  const project = '"projectId" IN (SELECT id FROM target_projects)';
+  const org = '"orgId" IN (SELECT id FROM target_orgs)';
+  const projectId = '"projectId" IN (SELECT id FROM target_projects UNION ALL SELECT "nanoId" FROM target_projects)';
+  const clientId = '"clientId" IN (SELECT id FROM target_projects)';
+  return [
+    ["public.orgs", "target_orgs", isOrg ? '"nanoId" = $1' : 'FALSE'],
+    ["public.projects", "target_projects", isOrg ? org : '"nanoId" = $1'],
+    ["public.auth_configs", "target_configs", project],
+    ["public.connected_accounts", "target_accounts", `(${project} OR ("projectId" IS NULL AND "authConfigId" IN (SELECT id FROM target_configs)))`],
+    ["public.project_api_keys", "target_keys", project],
+    ["public.user_org_mapping", "target_members", org],
+    ["public.org_api_keys", "target_org_keys", '"userOrgMappingId" IN (SELECT id FROM target_members)'],
+    ["public.invite_codes", "target_invites", '"inviterUserOrgMappingId" IN (SELECT id FROM target_members)'],
+    ["self_hosted.recoverable_project_api_keys", "target_ciphertexts", '"apiKeyId" IN (SELECT id FROM target_keys)'],
+    ["public.project_api_key_allowed_ips", "target_ips", 'api_key_id IN (SELECT id FROM target_keys)'],
+    ["consumer.consumer_api_keys", "target_consumer_keys", '"apiKeyId" IN (SELECT id FROM target_keys)'],
+    ["consumer.connected_account_tool_permissions", "target_permissions", '"connectedAccountId" IN (SELECT id FROM target_accounts)'],
+    ["self_hosted.tool_execution_logs_self_hosted", "target_tool_logs", project],
+    ["public.trigger_instance", "target_triggers", `(${project} OR ("projectId" IS NULL AND "connectedAccountId" IN (SELECT id FROM target_accounts)))`],
+    ["public.trigger_event_logs", "target_trigger_logs", `((${projectId} OR ${clientId})
+      AND ("projectId" IS NULL OR ${projectId}) AND ("clientId" IS NULL OR ${clientId}))`],
+    ["public.tool_execution_files", "target_tool_files", `(${projectId} AND "clientId" IN (SELECT "autoId" FROM target_projects))`],
+    ["public.org_stripe_mapping", "target_stripe_mapping", org],
+    ["public.stripe_projects_account_links", "target_stripe_links", '"composioOrgId" IN (SELECT id FROM target_orgs)'],
+    ["public.stripe_projects_resources", "target_stripe_resources", `EXISTS (
+      SELECT 1 FROM target_projects p JOIN public.stripe_projects_account_links l ON l."composioOrgId" = p."orgId"
+      WHERE p.id = t."composioProjectId" AND l.id = t."accountLinkId")`],
+    ["public.kms_keys", "target_kms_keys", 'org_id IN (SELECT id FROM target_orgs)'],
+    ["public.deks", "target_deks", 'org_id IN (SELECT id FROM target_orgs)'],
+    ["public.org_metering_limits", "target_limits", 'org_id IN (SELECT id FROM target_orgs)'],
+    ["public.jobs", "target_jobs", `((project_id IS NULL AND org_id IN (SELECT "nanoId" FROM target_orgs)) OR EXISTS (
+      SELECT 1 FROM target_projects p JOIN public.orgs o ON o.id = p."orgId"
+      WHERE p."nanoId" = t.project_id AND o."nanoId" = t.org_id))`],
+    ["mcp.mcp_servers", "target_mcp_servers", clientId],
+    ["mcp.mcp_server_instances", "target_instances", '"mcpServerId" IN (SELECT id FROM target_mcp_servers)'],
+    ["public.tool_router_sessions", "target_router_sessions", project],
+    ["public.tool_router_session_config_history", "target_router_history", '"sessionId" IN (SELECT id FROM target_router_sessions)'],
+    ...["project_files", "webhook_endpoints", "webhook_subscription_configs", "openrouter_api_keys",
+      "malleable_api_code", "user_chat_sessions", "chat_session_configs", "chat_session_toolkit_configs"]
+      .map(name => ["public." + name, "target_" + name, project]),
+  ];
+}
+
+async function prepareHardDelete(tx, target, apply) {
+  const specs = deletionScopes(target.type === "organization");
+  const available = await tx`SELECT n.nspname || '.' || c.relname AS relation
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r','p') AND n.nspname IN ('public','self_hosted','mcp','consumer')`;
+  const present = new Set(available.map(r => r.relation));
+  const scopes = specs.filter(([rel]) => present.has(rel));
+  const names = new Map(scopes.map(([rel, name]) => [rel, name]));
+  // Freeze the ownership tables before reading FK metadata. Their locks also
+  // prevent new referencing constraints from appearing after this check.
+  if (apply) await tx.unsafe(`LOCK TABLE ${[...names.keys()].sort().join(", ")} IN SHARE ROW EXCLUSIVE MODE`);
+  const edges = await tx`SELECT format('%I.%I', pn.nspname, p.relname) AS parent,
+      format('%I.%I', cn.nspname, c.relname) AS child,
+      string_agg(format('c.%I = p.%I', ca.attname, pa.attname), ' AND ' ORDER BY k.i) AS predicate, f.confdeltype AS on_delete
+    FROM pg_constraint f
+    JOIN pg_class p ON p.oid = f.confrelid JOIN pg_namespace pn ON pn.oid = p.relnamespace
+    JOIN pg_class c ON c.oid = f.conrelid JOIN pg_namespace cn ON cn.oid = c.relnamespace
+    CROSS JOIN LATERAL generate_subscripts(f.conkey, 1) k(i)
+    JOIN pg_attribute ca ON ca.attrelid = f.conrelid AND ca.attnum = f.conkey[k.i]
+    JOIN pg_attribute pa ON pa.attrelid = f.confrelid AND pa.attnum = f.confkey[k.i]
+    WHERE f.contype = 'f' AND pn.nspname IN ('public','self_hosted','mcp','consumer')
+    GROUP BY f.oid, f.confdeltype, pn.nspname, p.relname, cn.nspname, c.relname
+    ORDER BY parent, child, predicate`;
+  const inbound = edges.filter(e => names.has(e.parent));
+  const outside = [...new Set(inbound.map(e => e.child).filter(c => !names.has(c)))].sort();
+  if (apply && outside.length) await tx.unsafe(`LOCK TABLE ${outside.join(", ")} IN SHARE MODE`);
+
+  // Every CTE uses the same transaction snapshot. Physical tuple identifiers
+  // are used only within a single statement, including the table OID for partitions.
+  const ctes = 'WITH ' + scopes.map(([rel, name, where]) =>
+    `${name} AS NOT MATERIALIZED (SELECT t.*, t.tableoid AS _gln_table, t.ctid AS _gln_row FROM ${rel} t WHERE ${where})`
+  ).join(', ');
+  const run = sql => tx.unsafe(ctes + ' ' + sql, [target.id]);
+  const counts = await run(scopes.map(([rel, name]) =>
+    `SELECT '${rel}' AS relation, count(*)::int AS n FROM ${name}`).join(' UNION ALL '));
+  const rowsToDelete = Object.fromEntries(counts.filter(r => r.n > 0).map(r => [r.relation, r.n]).sort(([a], [b]) => a.localeCompare(b)));
+  check(rowsToDelete[target.type === 'project' ? 'public.projects' : 'public.orgs'] === 1, "Hard delete must match its named target");
+
+  // Check even SET NULL and unknown child tables. PostgreSQL may otherwise
+  // modify data belonging to a different project as a side effect of DELETE.
+  let cliSessionsToUnlink = 0;
+  for (const e of inbound.filter(e => rowsToDelete[e.parent])) {
+    // These sessions belong to users. The released schema clears only their
+    // optional project link. Preview that SET NULL separately from deleted rows.
+    if (e.parent === "public.projects" && e.child === "public.cli_sessions" &&
+        e.predicate === 'c."projectId" = p.id' && e.on_delete === "n") {
+      const [row] = await run('SELECT count(*)::int AS n FROM public.cli_sessions c JOIN target_projects p ON c."projectId" = p.id');
+      cliSessionsToUnlink = row.n;
+      continue;
+    }
+    const child = names.get(e.child);
+    const unrelated = child ? `AND NOT EXISTS (SELECT 1 FROM ${child} owned
+      WHERE (owned._gln_table, owned._gln_row) = (c.tableoid, c.ctid))` : '';
+    const [result] = await run(`SELECT EXISTS (SELECT 1 FROM ${e.child} c JOIN ${names.get(e.parent)} p
+      ON ${e.predicate} WHERE TRUE ${unrelated}) AS blocked`);
+    check(!result.blocked, `Hard deletion would affect rows outside the target in ${e.child} referencing ${e.parent}`);
   }
-  if (plan.target.type === "organization") {
-    const [{ id }] = await tx`SELECT id FROM public.orgs WHERE "nanoId" = ${plan.target.id} AND NOT deleted`;
-    await tx`UPDATE public.org_api_keys k SET "deletedAt" = now(), "updatedAt" = now()
-             FROM public.user_org_mapping m WHERE m.id = k."userOrgMappingId"
-               AND m."orgId" = ${id} AND k."deletedAt" IS NULL`;
-    await tx`UPDATE public.user_org_mapping SET "deletedAt" = now(), "updatedAt" = now()
-             WHERE "orgId" = ${id} AND "deletedAt" IS NULL`;
-    const rows = await tx`UPDATE public.orgs SET deleted = true, "updatedAt" = now()
-                          WHERE id = ${id} AND NOT deleted RETURNING id`;
-    check(rows.length === 1, "Organization deletion did not match the plan");
+
+  // Delete children first, including RESTRICT relationships. An unexpected
+  // cycle is never delegated to a cascade. Every DELETE verifies its row count.
+  const pending = new Set(scopes.map(([t]) => t).reverse().filter(t => rowsToDelete[t]));
+  const order = [];
+  while (pending.size) {
+    const leaves = [...pending].filter(t => !inbound.some(e => e.parent === t && pending.has(e.child)));
+    check(leaves.length, "Cannot hard-delete a cycle of related tables");
+    for (const t of leaves) { order.push(t); pending.delete(t); }
   }
+  return { rowsToDelete, cliSessionsToUnlink, async execute() {
+    for (const t of order) {
+      const [row] = await run(`, removed AS (DELETE FROM ${t} t USING ${names.get(t)} owned
+        WHERE (t.tableoid, t.ctid) = (owned._gln_table, owned._gln_row) RETURNING 1)
+        SELECT count(*)::int AS n FROM removed`);
+      check(row.n === rowsToDelete[t], `Hard deletion in ${t} differed from the plan`);
+    }
+  } };
 }
 
 export async function migrate(env) {
@@ -337,14 +439,19 @@ export async function migrate(env) {
         await tx.unsafe(`LOCK TABLE ${[...relations].sort().join(", ")} IN SHARE MODE`);
       }
       const plan = await validate(tx, snapshot, deployedHash, refs, findOrgByKey, targetId);
+      const hardDelete = plan.action === "hard-delete" ? await prepareHardDelete(tx, plan.target, apply) : undefined;
+      if (hardDelete) {
+        plan.rowsToDelete = hardDelete.rowsToDelete;
+        plan.cliSessionsToUnlink = hardDelete.cliSessionsToUnlink;
+      }
       check(!apply || plan.action !== "select-single-org", "The selected organization plan is read-only");
       // Keep the .47 digest format so the same plan retains its reviewed digest across upgrades.
       const digestInput = findOrgByKey ? { version: 1, strategy: "single-org-by-api-key", plan } : { version: 1, plan };
       const digest = sha256(JSON.stringify(digestInput));
-      if (apply && expectedPlan && plan.action !== "already-deleted" && plan.action !== "already-normalized" && plan.action !== "already-single-org") {
+      if (apply && expectedPlan && plan.action !== "already-normalized" && plan.action !== "already-single-org") {
         check(digest === expectedPlan, "Live plan differs from reviewed dry-run");
       }
-      if (apply && plan.action === "force-delete") await applyTargetDeletion(tx, plan);
+      if (apply && hardDelete) await hardDelete.execute();
       if (apply && plan.action === "archive-empty-tenant") {
         const { org, project, membership } = plan.archive;
         const updates = [
