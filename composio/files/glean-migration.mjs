@@ -125,7 +125,7 @@ function validateInventory(snapshot, deployedHash, orgs, projects, keys) {
     "Multiple projects contain customer data; manual review required");
 }
 
-async function validate(tx, snapshot, deployedHash, refs, findOrgByKey, targetId) {
+async function validate(tx, snapshot, deployedHash, refs, findOrgByKey, bulkDelete) {
   const orgs = await tx`
     SELECT o.id, o."nanoId" AS nano, o.name, o.plan,
            -- Match the org creation cutoffs in Glean Apollo's getOrgBasedDefaults.
@@ -188,11 +188,7 @@ async function validate(tx, snapshot, deployedHash, refs, findOrgByKey, targetId
     const apiKey = apiProjects.get(keep.org)?.get(keep.project)?.keys?.find(k => k.key_id === keep.keyId);
     check(apiKey?.is_hash_valid === true && apiKey.key_hash === deployedHash,
       "Apollo could not verify the project and organization behind the supplied key");
-    if (targetId) {
-      check(targetId !== keep.org && targetId !== keep.project,
-        "Cannot delete the project or organization behind the supplied key");
-      return planTargetDeletion(tx, targetId, keep, projects, summary);
-    }
+    if (bulkDelete) return planBulkDeletion(tx, keepOrg, keep, summary);
     if (orgs.length === 1) return { action: "already-single-org", keep };
     return {
       action: "select-single-org", keep,
@@ -236,27 +232,19 @@ function accountsForProject(tx, projectId) {
       WHERE c.id = a."authConfigId" AND c."projectId" = ${projectId})))`;
 }
 
-// Resolve public IDs by exact equality. A project target never expands to its parent.
-async function planTargetDeletion(tx, targetId, keep, projects, summary) {
-  const targets = await tx`
-    SELECT 'organization' AS kind, id, deleted FROM public.orgs WHERE "nanoId" = ${targetId}
-    UNION ALL
-    SELECT 'project', id, deleted FROM public.projects WHERE "nanoId" = ${targetId}`;
-  check(targets.length === 1, "targetId must match exactly one existing project or organization");
-  const [{ kind, id, deleted }] = targets;
-  const target = { type: kind, id: targetId };
-  const isOrg = kind === "organization";
-  const children = await tx`SELECT p."nanoId" AS project, o."nanoId" AS org, p.deleted, p."orgId", o.deleted AS org_deleted,
+// Resolve all targets together, including archived records that diagnostics omit.
+// The execution step consumes these exact IDs, including organizations with no projects.
+async function planBulkDeletion(tx, owner, keep, summary) {
+  const organizations = await tx`SELECT "nanoId" AS org, deleted AS archived FROM public.orgs
+    WHERE id <> ${owner.id} ORDER BY "nanoId"`;
+  const children = await tx`SELECT p."nanoId" AS project, o."nanoId" AS org, p.deleted,
       (SELECT count(*)::int FROM public.auth_configs a WHERE a."projectId" = p.id AND NOT a.deleted) AS configs,
       (SELECT count(*)::int FROM public.connected_accounts a WHERE ${accountsForProject(tx, tx`p.id`)}) AS accounts,
       ARRAY(SELECT k.id FROM public.project_api_keys k WHERE k."projectId" = p.id AND NOT k.deleted
             AND k."deletedAt" IS NULL ORDER BY k.id) AS key_ids
     FROM public.projects p JOIN public.orgs o ON o.id = p."orgId"
-    WHERE (${isOrg} AND o.id = ${id}) OR (NOT ${isOrg} AND p.id = ${id}) ORDER BY p."nanoId"`;
-  if (!isOrg && !deleted && !children[0].org_deleted) {
-    check(projects.some(p => p.org === children[0].orgId && p.id !== id),
-      "This is the last active project in its organization. To delete both, target the organization explicitly");
-  }
+    WHERE o.id <> ${owner.id} ORDER BY o."nanoId", p."nanoId"`;
+  if (!organizations.length && !children.length) return { action: "already-single-org", keep };
   const affected = children.map(child => {
     const p = summary.find(item => item.project === child.project);
     return {
@@ -265,23 +253,19 @@ async function planTargetDeletion(tx, targetId, keep, projects, summary) {
       invalidAuthConfigs: p?.invalidAuthConfigs ?? null, invalidConnectedAccounts: p?.invalidConnectedAccounts ?? null,
     };
   });
-  const [orgImpact] = isOrg ? await tx`
-    SELECT (SELECT count(*)::int FROM public.user_org_mapping WHERE "orgId" = ${id} AND "deletedAt" IS NULL) AS memberships,
-           (SELECT count(*)::int FROM public.org_api_keys k JOIN public.user_org_mapping m ON m.id = k."userOrgMappingId"
-            WHERE m."orgId" = ${id} AND k."deletedAt" IS NULL) AS "orgKeys"` : [];
-  return { action: "hard-delete", keep, target, projects: affected, ...orgImpact };
+  return { action: "hard-delete", keep, organizations: Array.from(organizations), projects: affected };
 }
 
 // Each predicate declares ownership, independently of ON DELETE CASCADE. A row
 // outside these sets must never be deleted. The one permitted SET NULL is counted below.
-function deletionScopes(isOrg) {
+function deletionScopes() {
   const project = '"projectId" IN (SELECT id FROM target_projects)';
   const org = '"orgId" IN (SELECT id FROM target_orgs)';
   const projectId = '"projectId" IN (SELECT id FROM target_projects UNION ALL SELECT "nanoId" FROM target_projects)';
   const clientId = '"clientId" IN (SELECT id FROM target_projects)';
   return [
-    ["public.orgs", "target_orgs", isOrg ? '"nanoId" = $1' : 'FALSE'],
-    ["public.projects", "target_projects", isOrg ? org : '"nanoId" = $1'],
+    ["public.orgs", "target_orgs", '"nanoId" IN (SELECT jsonb_array_elements_text($1::text::jsonb))'],
+    ["public.projects", "target_projects", '"nanoId" IN (SELECT jsonb_array_elements_text($2::text::jsonb)) AND "orgId" IN (SELECT id FROM target_orgs)'],
     ["public.auth_configs", "target_configs", project],
     ["public.connected_accounts", "target_accounts", `(${project} OR ("projectId" IS NULL AND "authConfigId" IN (SELECT id FROM target_configs)))`],
     ["public.project_api_keys", "target_keys", project],
@@ -318,8 +302,14 @@ function deletionScopes(isOrg) {
   ];
 }
 
-async function prepareHardDelete(tx, target, apply) {
-  const specs = deletionScopes(target.type === "organization");
+async function prepareHardDelete(tx, plan, apply) {
+  const orgIds = plan.organizations.map(o => o.org);
+  const projectIds = plan.projects.map(p => p.project);
+  const otherOrgs = new Set(orgIds);
+  check(!otherOrgs.has(plan.keep.org) && !projectIds.includes(plan.keep.project) &&
+    plan.projects.every(p => otherOrgs.has(p.org)), "The deletion plan extends outside the other organizations");
+  const params = [JSON.stringify(orgIds), JSON.stringify(projectIds)];
+  const specs = deletionScopes();
   const available = await tx`SELECT n.nspname || '.' || c.relname AS relation
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE c.relkind IN ('r','p') AND n.nspname IN ('public','self_hosted','mcp','consumer')`;
@@ -350,11 +340,12 @@ async function prepareHardDelete(tx, target, apply) {
   const ctes = 'WITH ' + scopes.map(([rel, name, where]) =>
     `${name} AS NOT MATERIALIZED (SELECT t.*, t.tableoid AS _gln_table, t.ctid AS _gln_row FROM ${rel} t WHERE ${where})`
   ).join(', ');
-  const run = sql => tx.unsafe(ctes + ' ' + sql, [target.id]);
+  const run = sql => tx.unsafe(ctes + ' ' + sql, params);
   const counts = await run(scopes.map(([rel, name]) =>
     `SELECT '${rel}' AS relation, count(*)::int AS n FROM ${name}`).join(' UNION ALL '));
   const rowsToDelete = Object.fromEntries(counts.filter(r => r.n > 0).map(r => [r.relation, r.n]).sort(([a], [b]) => a.localeCompare(b)));
-  check(rowsToDelete[target.type === 'project' ? 'public.projects' : 'public.orgs'] === 1, "Hard delete must match its named target");
+  check((rowsToDelete["public.orgs"] ?? 0) === orgIds.length &&
+    (rowsToDelete["public.projects"] ?? 0) === projectIds.length, "Hard deletion must match the full list of targets");
 
   // Check even SET NULL and unknown child tables. PostgreSQL may otherwise
   // modify data belonging to a different project as a side effect of DELETE.
@@ -397,12 +388,12 @@ async function prepareHardDelete(tx, target, apply) {
 
 export async function migrate(env) {
   const strategy = env.MIGRATION_STRATEGY ?? "archive-empty-tenant";
-  const findOrgByKey = ["find-org-by-key", "single-org-by-api-key"].includes(strategy);
+  const bulkDelete = strategy === "keep-org-by-key";
+  const findOrgByKey = bulkDelete || ["find-org-by-key", "single-org-by-api-key"].includes(strategy);
   check(findOrgByKey || ["archive-empty-tenant", "historical-pair", "cleanup"].includes(strategy), "Invalid migration strategy");
-  check(env.MIGRATION_FORCE === undefined, "Remove MIGRATION_FORCE. Use MIGRATION_TARGET_ID to name a deletion target");
-  const { MIGRATION_TARGET_ID: targetId = "" } = env;
-  check(typeof targetId === "string" && (!targetId || (strategy === "find-org-by-key" && !/\s/.test(targetId))),
-    "Targeted deletion requires strategy=find-org-by-key and one exact targetId without whitespace");
+  check(env.MIGRATION_FORCE === undefined, "Remove MIGRATION_FORCE and run a fresh dry run");
+  check(env.MIGRATION_TARGET_ID === undefined || env.MIGRATION_TARGET_ID === "",
+    "Remove the obsolete targetId (MIGRATION_TARGET_ID) and run a fresh dry run before using key-only deletion");
   const apply = env.MIGRATION_MODE === "apply";
   check(apply || env.MIGRATION_MODE === "dry-run", "Invalid migration mode");
   for (const key of ["APOLLO_URL", "DATABASE_URL", "ADMIN_TOKEN", "SIGNING_SECRET", "DEPLOYED_PROJECT_KEY"]) {
@@ -438,15 +429,15 @@ export async function migrate(env) {
         relations.add("self_hosted.recoverable_project_api_keys");
         await tx.unsafe(`LOCK TABLE ${[...relations].sort().join(", ")} IN SHARE MODE`);
       }
-      const plan = await validate(tx, snapshot, deployedHash, refs, findOrgByKey, targetId);
-      const hardDelete = plan.action === "hard-delete" ? await prepareHardDelete(tx, plan.target, apply) : undefined;
+      const plan = await validate(tx, snapshot, deployedHash, refs, findOrgByKey, bulkDelete);
+      const hardDelete = plan.action === "hard-delete" ? await prepareHardDelete(tx, plan, apply) : undefined;
       if (hardDelete) {
         plan.rowsToDelete = hardDelete.rowsToDelete;
         plan.cliSessionsToUnlink = hardDelete.cliSessionsToUnlink;
       }
       check(!apply || plan.action !== "select-single-org", "The selected organization plan is read-only");
       // Keep the .47 digest format so the same plan retains its reviewed digest across upgrades.
-      const digestInput = findOrgByKey ? { version: 1, strategy: "single-org-by-api-key", plan } : { version: 1, plan };
+      const digestInput = bulkDelete ? { version: 1, strategy, plan } : findOrgByKey ? { version: 1, strategy: "single-org-by-api-key", plan } : { version: 1, plan };
       const digest = sha256(JSON.stringify(digestInput));
       if (apply && expectedPlan && plan.action !== "already-normalized" && plan.action !== "already-single-org") {
         check(digest === expectedPlan, "Live plan differs from reviewed dry-run");
@@ -476,7 +467,7 @@ export async function main() {
     console.log(JSON.stringify(await migrate(process.env)));
   } catch (error) {
     // Driver and HTTP errors can include credentials or payloads. Only emit our own messages.
-    const keyLookup = ["find-org-by-key", "single-org-by-api-key"].includes(process.env.MIGRATION_STRATEGY);
+    const keyLookup = ["keep-org-by-key", "find-org-by-key", "single-org-by-api-key"].includes(process.env.MIGRATION_STRATEGY);
     console.error(JSON.stringify({
       status: (keyLookup || process.env.MIGRATION_TARGET_ID) ? "blocked" : "manual-review",
       reason: error instanceof ValidationError ? error.message : "Failed to read diagnostics or complete database transaction",
