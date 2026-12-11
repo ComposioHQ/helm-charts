@@ -425,7 +425,7 @@ export async function migrate(env) {
       // An RLS-filtered inventory could make a populated tenant look empty.
       await tx`SET LOCAL row_security = off`;
       await tx`SET LOCAL lock_timeout = '3s'`;
-      await tx`SET LOCAL statement_timeout = '30s'`;
+      await tx`SET LOCAL statement_timeout = '3min'`;
       if (apply) {
         await tx`LOCK TABLE public.orgs, public.projects, public.user_org_mapping IN SHARE ROW EXCLUSIVE MODE`;
       }
