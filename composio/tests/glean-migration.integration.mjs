@@ -541,6 +541,51 @@ test("a descendant FK outside the migration blocks deletion before PostgreSQL ca
   }
 }, 12000);
 
+for (const [field, projectKey] of [["project_nano_id", "nanoId"], ["project_id", "id"]]) {
+  test(`custom toolkit access rules using ${field} are counted and deleted only outside the kept organization`, async () => {
+    await db.unsafe(`CREATE TABLE custom_toolkit_access (
+      id text PRIMARY KEY, ${field} text NOT NULL REFERENCES projects("${projectKey}") ON DELETE CASCADE,
+      toolkit_slug text NOT NULL, acl_config jsonb NOT NULL, UNIQUE(${field}, toolkit_slug))`);
+    try {
+      await db`INSERT INTO projects(id,"nanoId","orgId",deleted) VALUES
+        ('sibling','pr_sibling','o1',true),('archived','pr_archived','o2',true)`;
+      await db.unsafe(`INSERT INTO custom_toolkit_access
+        SELECT rule.id, p."${projectKey}", rule.toolkit, rule.acl::jsonb FROM (VALUES
+          ('keep-key','p1','CUSTOM_SHARED','{"allowed_user_ids":["fixture-user"]}'),
+          ('keep-sibling','sibling','CUSTOM_SHARED','{}'),
+          ('remove-active','p2','CUSTOM_SHARED','{"allow_all_users":true}'),
+          ('remove-archived','archived','CUSTOM_SHARED','{}'),
+          ('remove-second','p2','CUSTOM_OTHER','{}')
+        ) AS rule(id, project, toolkit, acl) JOIN projects p ON p.id = rule.project`);
+      const readRules = () => db`SELECT * FROM custom_toolkit_access ORDER BY id`;
+      const before = await readRules();
+      const { mode, plan } = await singleOrg();
+      expect(mode).toBe("dry-run");
+      expect(plan.rowsToDelete["public.custom_toolkit_access"]).toBe(3);
+      expect(await readRules()).toEqual(before);
+      expect((await applyByKey()).plan).toEqual(plan);
+      expect(await readRules()).toEqual(before.filter(rule => ["keep-key", "keep-sibling"].includes(rule.id)));
+    } finally {
+      await db`DROP TABLE custom_toolkit_access`;
+    }
+  });
+}
+
+test("custom toolkit access with an unexpected project foreign key blocks validation and apply", async () => {
+  await db`CREATE TABLE custom_toolkit_access (
+    id text PRIMARY KEY, project_nano_id text REFERENCES projects(id) ON DELETE CASCADE)`;
+  try {
+    await db`INSERT INTO custom_toolkit_access VALUES ('keep','p1'),('target','p2')`;
+    const before = await physicalInventory();
+    await expect(singleOrg()).rejects.toThrow(/custom_toolkit_access|toolkit access/i);
+    await expect(applyByKey()).rejects.toThrow(/custom_toolkit_access|toolkit access/i);
+    expect(await db`SELECT id FROM custom_toolkit_access ORDER BY id`).toEqual([{ id: "keep" }, { id: "target" }]);
+    expect(await physicalInventory()).toEqual(before);
+  } finally {
+    await db`DROP TABLE custom_toolkit_access`;
+  }
+});
+
 test("a user CLI session survives with only its deleted project link cleared", async () => {
   await db`CREATE TABLE cli_sessions (id text PRIMARY KEY, "projectId" text REFERENCES projects ON DELETE SET NULL)`;
   try {

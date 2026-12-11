@@ -503,8 +503,10 @@ The dry run uses a read-only PostgreSQL transaction. Check these fields before a
   could not decrypt. A missing decryption count appears as `null`. Customer data
   or decryption failures in a project selected for deletion do not exclude it.
 - `rowsToDelete` counts physical rows per PostgreSQL table, including archived rows
-  and revoked keys. `cliSessionsToUnlink` counts user CLI sessions that will
-  lose their link to a deleted project.
+  and revoked keys. The `public.custom_toolkit_access` count covers access rules owned
+  by projects selected for deletion. Rules for every project in the kept organization
+  stay in place, including rules for the same toolkit. `cliSessionsToUnlink` counts
+  user CLI sessions that will lose their link to a deleted project.
 
 **Apply permanently deletes the listed organizations and their owned records from
 Apollo’s database in one transaction.** Shared users and audit history remain.
