@@ -120,11 +120,9 @@ apollo:
       enabled: false
       # -- Use archive-empty-tenant to check whether an empty tenant can be archived, or find-org-by-key to look up the organization that owns the supplied project API key.
       strategy: archive-empty-tenant
-      # -- Apply the eligible archive or explicitly forced deletion after rechecking it under database locks.
+      # -- Apply the eligible archive or named deletion after rechecking it under database locks.
       apply: false
-      # -- With find-org-by-key, preview soft deletion of the named target even if it contains customer data. Apply remains a separate switch.
-      force: false
-      # -- Exact public project or organization ID to soft-delete when force is enabled.
+      # -- With find-org-by-key, set the exact public project or organization ID to preview soft deletion even if it contains customer data. Leave empty for lookup only.
       targetId: ""
       projectKeySecret:
         # -- Secret holding the input project API key. Defaults to secret.name.

@@ -52,6 +52,8 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: MIGRATION_STRATEGY, value: find-org-by-key}
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "MIGRATION_TARGET_ID")]
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: DEPLOYED_PROJECT_KEY, valueFrom: {secretKeyRef: {name: selected-org, key: project-key}}}
@@ -107,22 +109,21 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: EXPECTED_PLAN, value: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
-  - it: force previews one exact target and leaves apply off
+  - it: previews deletion of a named target by default
     set:
-      apollo.singleTenant.gleanMigration: {enabled: true, strategy: find-org-by-key, force: true, targetId: ok_example}
+      apollo.singleTenant.gleanMigration: {enabled: true, strategy: find-org-by-key, targetId: ok_example}
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: MIGRATION_MODE, value: dry-run}
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: MIGRATION_FORCE, value: "true"}
-      - contains:
-          path: spec.template.spec.containers[0].env
           content: {name: MIGRATION_TARGET_ID, value: ok_example}
-  - it: force applies only with a separate apply switch and needs no digest
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "MIGRATION_FORCE")]
+  - it: applies a named deletion with only the apply switch
     set:
-      apollo.singleTenant.gleanMigration: {enabled: true, strategy: find-org-by-key, force: true, targetId: pr_example, apply: true}
+      apollo.singleTenant.gleanMigration: {enabled: true, strategy: find-org-by-key, targetId: pr_example, apply: true}
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
@@ -132,27 +133,35 @@ tests:
           content: {name: MIGRATION_TARGET_ID, value: pr_example}
       - notExists:
           path: spec.template.spec.containers[0].env[?(@.name == "EXPECTED_PLAN")]
-  - it: rejects a target without force
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "MIGRATION_FORCE")]
+  - it: rejects a target for archive-empty-tenant
     set:
-      apollo.singleTenant.gleanMigration: {enabled: true, strategy: find-org-by-key, targetId: ok_example}
+      apollo.singleTenant.gleanMigration: {enabled: true, strategy: archive-empty-tenant, targetId: ok_example}
     asserts:
       - failedTemplate:
-          errorMessage: Targeted deletion requires strategy=find-org-by-key, force=true and one exact targetId
-  - it: rejects force without a target
+          errorMessage: Targeted deletion requires strategy=find-org-by-key and one exact targetId without whitespace
+  - it: rejects a target containing whitespace
     set:
-      apollo.singleTenant.gleanMigration: {enabled: true, strategy: find-org-by-key, force: true}
+      apollo.singleTenant.gleanMigration: {enabled: true, strategy: find-org-by-key, targetId: " ok_example"}
     asserts:
       - failedTemplate:
-          errorMessage: Targeted deletion requires strategy=find-org-by-key, force=true and one exact targetId
-  - it: rejects force with archive-empty-tenant
+          errorMessage: Targeted deletion requires strategy=find-org-by-key and one exact targetId without whitespace
+  - it: rejects a non-string target
     set:
-      apollo.singleTenant.gleanMigration: {enabled: true, strategy: archive-empty-tenant, force: true, targetId: ok_example}
+      apollo.singleTenant.gleanMigration: {enabled: true, strategy: find-org-by-key, targetId: true}
     asserts:
       - failedTemplate:
-          errorMessage: Targeted deletion requires strategy=find-org-by-key, force=true and one exact targetId
-  - it: rejects a quoted force switch
+          errorMessage: gleanMigration.targetId must be a string
+  - it: rejects the removed force switch when false so an old config cannot apply deletion
     set:
-      apollo.singleTenant.gleanMigration: {enabled: true, strategy: find-org-by-key, force: "false", targetId: ok_example}
+      apollo.singleTenant.gleanMigration: {enabled: true, strategy: find-org-by-key, force: false, targetId: ok_example, apply: true}
     asserts:
       - failedTemplate:
-          errorMessage: gleanMigration.force must be a boolean and targetId must be a string
+          errorMessage: Remove gleanMigration.force. Set targetId to preview deletion with find-org-by-key, or omit targetId for lookup only.
+  - it: rejects the removed force switch when true
+    set:
+      apollo.singleTenant.gleanMigration: {enabled: true, strategy: find-org-by-key, force: true, targetId: ok_example}
+    asserts:
+      - failedTemplate:
+          errorMessage: Remove gleanMigration.force. Set targetId to preview deletion with find-org-by-key, or omit targetId for lookup only.

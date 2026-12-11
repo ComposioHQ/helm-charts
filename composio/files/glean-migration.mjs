@@ -125,7 +125,7 @@ function validateInventory(snapshot, deployedHash, orgs, projects, keys) {
     "Multiple projects contain customer data; manual review required");
 }
 
-async function validate(tx, snapshot, deployedHash, refs, findOrgByKey, forceTarget) {
+async function validate(tx, snapshot, deployedHash, refs, findOrgByKey, targetId) {
   const orgs = await tx`
     SELECT o.id, o."nanoId" AS nano, o.name, o.plan,
            -- Match the org creation cutoffs in Glean Apollo's getOrgBasedDefaults.
@@ -135,9 +135,9 @@ async function validate(tx, snapshot, deployedHash, refs, findOrgByKey, forceTar
                    WHERE m."orgId" = o.id AND m.role = 'ADMIN'
                      AND m."deletedAt" IS NULL AND u."deletedAt" IS NULL) AS has_admin
     FROM public.orgs o WHERE NOT o.deleted ORDER BY o."nanoId"`;
-  // Some legacy accounts have no direct project ID. For a forced deletion, use
-  // their auth config as the fallback owner, and count exactly the rows we update.
-  const accountFilter = forceTarget ? forcedAccounts(tx, tx`p.id`) : tx`a."projectId" = p.id AND NOT a.deleted`;
+  // Count legacy accounts via their auth config for both discovery and targeted deletion.
+  // Preserve the original archive strategy’s counting and validation rules.
+  const accountFilter = findOrgByKey ? accountsForProject(tx, tx`p.id`) : tx`a."projectId" = p.id AND NOT a.deleted`;
   const projects = await tx`
     SELECT p.id, p."nanoId" AS nano, p."orgId" AS org, p.name, p.email, p.config, p."webhookVersion" AS webhook_version,
            p."webhookURL" IS NULL AND p."eventWebhookURL" IS NULL AND p."triggersEnabled"
@@ -157,35 +157,42 @@ async function validate(tx, snapshot, deployedHash, refs, findOrgByKey, forceTar
     LEFT JOIN self_hosted.recoverable_project_api_keys r ON r."apiKeyId" = k.id
     WHERE NOT p.deleted AND NOT k.deleted AND k."deletedAt" IS NULL ORDER BY k.id`;
 
-  const summary = projects.map(p => ({
-    project: p.nano,
-    org: orgs.find(o => o.id === p.org)?.nano,
-    authConfigs: p.configs,
-    connectedAccounts: p.accounts,
-    keys: keys.filter(k => k.project === p.id).map(k => ({
-      id: k.id, matchesDeployedKey: k.deployed, hasRecoverableCiphertext: k.recoverable,
-    })),
-  }));
+  const apiProjects = new Map(snapshot.organisations.map(o => [
+    o.org_id, new Map(o.projects?.map(p => [p.project_id, p])),
+  ]));
+  const summary = projects.map(p => {
+    const org = orgs.find(o => o.id === p.org)?.nano;
+    const stats = apiProjects.get(org)?.get(p.nano)?.decryption_counts;
+    return {
+      project: p.nano, org,
+      authConfigs: p.configs,
+      connectedAccounts: p.accounts,
+      ...(findOrgByKey && {
+        invalidAuthConfigs: stats?.auth_configs?.invalid ?? null,
+        invalidConnectedAccounts: stats?.connected_accounts?.invalid ?? null,
+      }),
+      keys: keys.filter(k => k.project === p.id).map(k => ({
+        id: k.id, matchesDeployedKey: k.deployed, hasRecoverableCiphertext: k.recoverable,
+      })),
+    };
+  });
   console.log(JSON.stringify({ projects: summary }));
-  if (!forceTarget) validateInventory(snapshot, deployedHash, orgs, projects, keys);
+  if (!findOrgByKey) validateInventory(snapshot, deployedHash, orgs, projects, keys);
   const deployed = keys.filter(k => k.deployed);
   check(deployed.length === 1 && deployed[0].member_valid, "Deployed key must resolve to exactly one active project and member");
   const survivor = projects.find(p => p.id === deployed[0].project);
   const keepOrg = orgs.find(o => o.id === survivor.org);
   check(keepOrg?.has_admin, "Organization behind the deployed key has no active administrator");
   const keep = { org: keepOrg.nano, project: survivor.nano, keyId: deployed[0].id };
-  if (forceTarget) {
-    const apiKey = snapshot.organisations.find(o => o.org_id === keep.org)?.projects
-      ?.find(p => p.project_id === keep.project)?.keys?.find(k => k.key_id === keep.keyId);
+  if (findOrgByKey) {
+    const apiKey = apiProjects.get(keep.org)?.get(keep.project)?.keys?.find(k => k.key_id === keep.keyId);
     check(apiKey?.is_hash_valid === true && apiKey.key_hash === deployedHash,
       "Apollo could not verify the project and organization behind the supplied key");
-    check(forceTarget !== keep.org && forceTarget !== keep.project,
-      "Cannot delete the project or organization behind the supplied key");
-    return planForcedDelete(tx, forceTarget, keep, projects, summary, snapshot);
-  }
-  if (findOrgByKey) {
-    check(projects.every(p => p.org === keepOrg.id || (p.configs === 0 && p.accounts === 0)),
-      "Customer data belongs to an organization other than the one selected by the API key");
+    if (targetId) {
+      check(targetId !== keep.org && targetId !== keep.project,
+        "Cannot delete the project or organization behind the supplied key");
+      return planTargetDeletion(tx, targetId, keep, projects, summary);
+    }
     if (orgs.length === 1) return { action: "already-single-org", keep };
     return {
       action: "select-single-org", keep,
@@ -223,14 +230,14 @@ async function validate(tx, snapshot, deployedHash, refs, findOrgByKey, forceTar
   } };
 }
 
-function forcedAccounts(tx, projectId) {
+function accountsForProject(tx, projectId) {
   return tx`a.deleted IS NOT TRUE AND (a."projectId" = ${projectId} OR
     (a."projectId" IS NULL AND EXISTS (SELECT 1 FROM public.auth_configs c
       WHERE c.id = a."authConfigId" AND c."projectId" = ${projectId})))`;
 }
 
 // Resolve public IDs by exact equality. A project target never expands to its parent.
-async function planForcedDelete(tx, targetId, keep, projects, summary, snapshot) {
+async function planTargetDeletion(tx, targetId, keep, projects, summary) {
   const targets = await tx`
     SELECT 'organization' AS kind, id, deleted FROM public.orgs WHERE "nanoId" = ${targetId}
     UNION ALL
@@ -247,16 +254,12 @@ async function planForcedDelete(tx, targetId, keep, projects, summary, snapshot)
       "This is the last active project in its organization. To delete both, target the organization explicitly");
   }
   const childIds = new Set(children.map(p => p.nano));
-  const affected = summary.filter(p => childIds.has(p.project)).map(p => {
-    const stats = snapshot.organisations.find(o => o.org_id === p.org)?.projects
-      ?.find(child => child.project_id === p.project)?.decryption_counts;
-    return {
-      org: p.org, project: p.project, authConfigs: p.authConfigs, connectedAccounts: p.connectedAccounts,
-      projectKeyIds: p.keys.map(k => k.id),
-      invalidAuthConfigs: stats?.auth_configs?.invalid ?? null,
-      invalidConnectedAccounts: stats?.connected_accounts?.invalid ?? null,
-    };
-  });
+  // Keep the serialized field order for callers that pin the optional plan digest.
+  const affected = summary.filter(p => childIds.has(p.project)).map(p => ({
+    org: p.org, project: p.project, authConfigs: p.authConfigs, connectedAccounts: p.connectedAccounts,
+    projectKeyIds: p.keys.map(k => k.id),
+    invalidAuthConfigs: p.invalidAuthConfigs, invalidConnectedAccounts: p.invalidConnectedAccounts,
+  }));
   const [orgImpact] = isOrg ? await tx`
     SELECT (SELECT count(*)::int FROM public.user_org_mapping WHERE "orgId" = ${id} AND "deletedAt" IS NULL) AS memberships,
            (SELECT count(*)::int FROM public.org_api_keys k JOIN public.user_org_mapping m ON m.id = k."userOrgMappingId"
@@ -264,11 +267,11 @@ async function planForcedDelete(tx, targetId, keep, projects, summary, snapshot)
   return { action: "force-delete", keep, target, projects: affected, ...orgImpact };
 }
 
-async function applyForcedDelete(tx, plan) {
+async function applyTargetDeletion(tx, plan) {
   for (const project of plan.projects) {
     const [{ id }] = await tx`SELECT id FROM public.projects WHERE "nanoId" = ${project.project} AND NOT deleted`;
     await tx`UPDATE public.connected_accounts a SET deleted = true, enabled = false, "updatedAt" = now()
-             WHERE ${forcedAccounts(tx, tx`${id}::text`)}`;
+             WHERE ${accountsForProject(tx, tx`${id}::text`)}`;
     await tx`UPDATE public.auth_configs SET deleted = true, enabled = false, "updatedAt" = now()
              WHERE "projectId" = ${id} AND NOT deleted`;
     await tx`UPDATE public.project_api_keys SET deleted = true, "deletedAt" = now(), "updatedAt" = now()
@@ -294,11 +297,10 @@ export async function migrate(env) {
   const strategy = env.MIGRATION_STRATEGY ?? "archive-empty-tenant";
   const findOrgByKey = ["find-org-by-key", "single-org-by-api-key"].includes(strategy);
   check(findOrgByKey || ["archive-empty-tenant", "historical-pair", "cleanup"].includes(strategy), "Invalid migration strategy");
-  const force = env.MIGRATION_FORCE ?? "false";
-  const forceTarget = env.MIGRATION_TARGET_ID ?? "";
-  check(["true", "false"].includes(force) && typeof forceTarget === "string" &&
-    (force === "true" ? strategy === "find-org-by-key" && /^\S+$/.test(forceTarget) : forceTarget === ""),
-    "Targeted deletion requires strategy=find-org-by-key, force=true and one exact targetId");
+  check(env.MIGRATION_FORCE === undefined, "Remove MIGRATION_FORCE. Use MIGRATION_TARGET_ID to name a deletion target");
+  const { MIGRATION_TARGET_ID: targetId = "" } = env;
+  check(typeof targetId === "string" && (!targetId || (strategy === "find-org-by-key" && !/\s/.test(targetId))),
+    "Targeted deletion requires strategy=find-org-by-key and one exact targetId without whitespace");
   const apply = env.MIGRATION_MODE === "apply";
   check(apply || env.MIGRATION_MODE === "dry-run", "Invalid migration mode");
   for (const key of ["APOLLO_URL", "DATABASE_URL", "ADMIN_TOKEN", "SIGNING_SECRET", "DEPLOYED_PROJECT_KEY"]) {
@@ -334,7 +336,7 @@ export async function migrate(env) {
         relations.add("self_hosted.recoverable_project_api_keys");
         await tx.unsafe(`LOCK TABLE ${[...relations].sort().join(", ")} IN SHARE MODE`);
       }
-      const plan = await validate(tx, snapshot, deployedHash, refs, findOrgByKey, forceTarget);
+      const plan = await validate(tx, snapshot, deployedHash, refs, findOrgByKey, targetId);
       check(!apply || plan.action !== "select-single-org", "The selected organization plan is read-only");
       // Keep the .47 digest format so the same plan retains its reviewed digest across upgrades.
       const digestInput = findOrgByKey ? { version: 1, strategy: "single-org-by-api-key", plan } : { version: 1, plan };
@@ -342,7 +344,7 @@ export async function migrate(env) {
       if (apply && expectedPlan && plan.action !== "already-deleted" && plan.action !== "already-normalized" && plan.action !== "already-single-org") {
         check(digest === expectedPlan, "Live plan differs from reviewed dry-run");
       }
-      if (apply && plan.action === "force-delete") await applyForcedDelete(tx, plan);
+      if (apply && plan.action === "force-delete") await applyTargetDeletion(tx, plan);
       if (apply && plan.action === "archive-empty-tenant") {
         const { org, project, membership } = plan.archive;
         const updates = [
@@ -367,8 +369,12 @@ export async function main() {
     console.log(JSON.stringify(await migrate(process.env)));
   } catch (error) {
     // Driver and HTTP errors can include credentials or payloads. Only emit our own messages.
-    console.error(JSON.stringify({ status: process.env.MIGRATION_FORCE === "true" ? "blocked" : "manual-review", reason: error instanceof ValidationError
-      ? error.message : "Failed to read diagnostics or complete database transaction", code: error.code }));
+    const keyLookup = ["find-org-by-key", "single-org-by-api-key"].includes(process.env.MIGRATION_STRATEGY);
+    console.error(JSON.stringify({
+      status: (keyLookup || process.env.MIGRATION_TARGET_ID) ? "blocked" : "manual-review",
+      reason: error instanceof ValidationError ? error.message : "Failed to read diagnostics or complete database transaction",
+      code: error.code,
+    }));
     process.exitCode = 1;
   }
 }
