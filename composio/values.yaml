@@ -120,10 +120,8 @@ apollo:
       enabled: false
       # -- Use archive-empty-tenant to check whether an empty tenant can be archived, or find-org-by-key to look up the organization that owns the supplied project API key.
       strategy: archive-empty-tenant
-      # -- Apply the reviewed plan after repeating validation against the live database.
+      # -- Apply the eligible archive found by live validation under database locks.
       apply: false
-      # -- SHA-256 plan identifier printed by a successful dry-run on this installation.
-      planDigest: ""
       projectKeySecret:
         # -- Secret holding the input project API key. Defaults to secret.name.
         name: ""

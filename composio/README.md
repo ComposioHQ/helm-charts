@@ -518,16 +518,17 @@ key. Data in both projects requires manual review. Zero auth configs and connect
 accounts are valid for Glean-managed auth. A legacy hash-only key can authenticate
 even when it has no recoverable ciphertext.
 
-For an approved archive, schedule a quiet window for tenant writes. Apply takes short
-database locks and repeats validation. Create a separate `glean-apply.yaml` using the
-digest from this installation's dry-run.
+Schedule a quiet window for tenant writes. To apply after validation, use the
+same release, namespace, project key and `archive-empty-tenant` strategy. Create a
+separate `glean-apply.yaml` with the single override below. Apply checks the live
+installation again under database locks and archives only a currently eligible
+empty tenant. A keyed alternate stays active and split customer data stops the job.
 
 ```yaml
 apollo:
   singleTenant:
     gleanMigration:
       apply: true
-      planDigest: "<64-character digest from the dry-run>"
 ```
 
 ```bash

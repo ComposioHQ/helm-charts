@@ -16,10 +16,10 @@ tests:
           path: spec.template.spec.containers[0].env[0]
           value: {name: MIGRATION_MODE, value: dry-run}
       - equal:
-          path: spec.template.spec.containers[0].env[3].valueFrom.secretKeyRef
+          path: spec.template.spec.containers[0].env[2].valueFrom.secretKeyRef
           value: {name: composio-composio-secrets, key: POSTGRES_URL}
       - equal:
-          path: spec.template.spec.containers[0].env[6].valueFrom.secretKeyRef
+          path: spec.template.spec.containers[0].env[5].valueFrom.secretKeyRef
           value: {name: composio-composio-secrets, key: COMPOSIO_API_KEY}
       - contains:
           path: spec.template.spec.containers[0].env
@@ -62,13 +62,14 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: gleanMigration.strategy must be archive-empty-tenant or find-org-by-key
-  - it: rejects apply without a reviewed plan
+  - it: rejects a malformed legacy digest if supplied
     set:
       apollo.singleTenant.gleanMigration.enabled: true
       apollo.singleTenant.gleanMigration.apply: true
+      apollo.singleTenant.gleanMigration.planDigest: wrong
     asserts:
       - failedTemplate:
-          errorMessage: gleanMigration.apply requires the planDigest printed by a successful dry-run
+          errorMessage: gleanMigration.planDigest must be a 64-character lowercase hex string when supplied
   - it: rejects a quoted false instead of treating it as truthy
     set:
       apollo.singleTenant.gleanMigration.enabled: true
@@ -76,11 +77,10 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: gleanMigration.enabled and gleanMigration.apply must be booleans
-  - it: uses the reviewed plan and configured secrets for an independent apply Job
+  - it: runs an independent apply Job using the configured Secrets and only the apply switch
     set:
       apollo.singleTenant.gleanMigration.enabled: true
       apollo.singleTenant.gleanMigration.apply: true
-      apollo.singleTenant.gleanMigration.planDigest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       apollo.singleTenant.gleanMigration.projectKeySecret: {name: operator-secret, key: active}
       apollo.dbInit.databaseSecret: {name: db-migration, key: url}
     asserts:
@@ -90,12 +90,20 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].env[0].value
           value: apply
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "EXPECTED_PLAN")]
       - equal:
-          path: spec.template.spec.containers[0].env[1].value
-          value: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-      - equal:
-          path: spec.template.spec.containers[0].env[3].valueFrom.secretKeyRef
+          path: spec.template.spec.containers[0].env[2].valueFrom.secretKeyRef
           value: {name: db-migration, key: url}
       - equal:
-          path: spec.template.spec.containers[0].env[6].valueFrom.secretKeyRef
+          path: spec.template.spec.containers[0].env[5].valueFrom.secretKeyRef
           value: {name: operator-secret, key: active}
+  - it: honors a legacy digest when explicitly supplied for apply
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+      apollo.singleTenant.gleanMigration.apply: true
+      apollo.singleTenant.gleanMigration.planDigest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EXPECTED_PLAN, value: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
