@@ -449,6 +449,9 @@ contain Bun with PostgreSQL support and the running Apollo must serve the Glean
 credential in one request. For a cluster that has hit the Apollo heap limit on this
 endpoint, confirm diagnostic capacity before running the Job.
 
+In dry-run and apply mode, each PostgreSQL statement has a three-minute timeout.
+The lock timeout is three seconds, and the Kubernetes Job deadline is five minutes.
+
 #### Keep the organization selected by the API key
 
 Use `keep-org-by-key` on a chart version that includes it. The published

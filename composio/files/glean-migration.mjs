@@ -388,8 +388,36 @@ async function prepareHardDelete(tx, plan, apply) {
     check(leaves.length, "Cannot hard-delete a cycle of related tables");
     for (const t of leaves) { order.push(t); pending.delete(t); }
   }
+  const logTable = "self_hosted.tool_execution_logs_self_hosted";
+  const logBatches = [];
+  if (rowsToDelete[logTable]) {
+    // Bind the same internal project IDs as target_tool_logs so PostgreSQL can use
+    // its projectId index. Validate the indexed predicate in the dry run and under lock.
+    const projects = await run("SELECT id FROM target_projects ORDER BY id");
+    check(projects.length === projectIds.length, "Target projects changed before log deletion");
+    let total = 0;
+    for (let i = 0; i < projects.length; i += 100) {
+      const ids = projects.slice(i, i + 100).map(p => p.id);
+      // Adjacent dollar signs in container args are collapsed by Kubernetes.
+      const placeholders = ids.map((_, index) => "$" + (index + 1)).join(", ");
+      const predicate = `"projectId" IN (${placeholders})`;
+      const [row] = await tx.unsafe(`SELECT count(*)::int AS n FROM ${logTable} WHERE ${predicate}`, ids);
+      logBatches.push({ ids, predicate, count: row.n });
+      total += row.n;
+    }
+    check(total === rowsToDelete[logTable], "Indexed log count differs from the plan");
+  }
   return { rowsToDelete, cliSessionsToUnlink, async execute() {
     for (const t of order) {
+      if (t === logTable) {
+        for (const { ids, predicate, count } of logBatches) {
+          const [row] = await tx.unsafe(`WITH removed AS (
+            DELETE FROM ${logTable} WHERE ${predicate} RETURNING 1
+          ) SELECT count(*)::int AS n FROM removed`, ids);
+          check(row.n === count, `Hard deletion in ${t} differed from the plan`);
+        }
+        continue;
+      }
       const [row] = await run(`, removed AS (DELETE FROM ${t} t USING ${names.get(t)} owned
         WHERE (t.tableoid, t.ctid) = (owned._gln_table, owned._gln_row) RETURNING 1)
         SELECT count(*)::int AS n FROM removed`);
@@ -425,7 +453,7 @@ export async function migrate(env) {
       // An RLS-filtered inventory could make a populated tenant look empty.
       await tx`SET LOCAL row_security = off`;
       await tx`SET LOCAL lock_timeout = '3s'`;
-      await tx`SET LOCAL statement_timeout = '30s'`;
+      await tx`SET LOCAL statement_timeout = '3min'`;
       if (apply) {
         await tx`LOCK TABLE public.orgs, public.projects, public.user_org_mapping IN SHARE ROW EXCLUSIVE MODE`;
       }
@@ -436,7 +464,12 @@ export async function migrate(env) {
       }
       if (apply) {
         // Freeze dependent writes while checking emptiness and archiving the parent rows.
-        const relations = new Set(refs.map(r => r.relation));
+        // Audit history is retained. Its plain-text org/project IDs are used for
+        // the legacy archive checks, but bulk deletion never reads or writes them.
+        // Retain every actual FK in the locking and cross-project checks.
+        const relations = new Set(refs
+          .filter(r => !bulkDelete || r.fk || r.relation !== "public.audit_logs")
+          .map(r => r.relation));
         relations.add("public.users");
         relations.add("self_hosted.recoverable_project_api_keys");
         await tx.unsafe(`LOCK TABLE ${[...relations].sort().join(", ")} IN SHARE MODE`);
