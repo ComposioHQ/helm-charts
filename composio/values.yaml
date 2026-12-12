@@ -115,6 +115,16 @@ apollo:
     maxProjectCount: null
     # -- Print tenant structure diagnostics on Apollo startup without requiring caps. Apollo only uses this when SELF_HOSTED=true.
     logDiagnostics: false
+    gleanMigration:
+      # -- Run the Glean migration Job using the active project API key to identify the organization to keep.
+      enabled: false
+      # -- Plan changes by default. Set true to permanently delete all other organizations, their projects and their owned data after rechecking the plan.
+      apply: false
+      projectKeySecret:
+        # -- Secret holding the input project API key. Defaults to secret.name.
+        name: ""
+        # -- Key in the Secret holding the deployed project key.
+        key: COMPOSIO_API_KEY
   podDisruptionBudget:
     # -- Enable a PodDisruptionBudget for Apollo.
     enabled: false

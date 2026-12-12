@@ -1,0 +1,245 @@
+suite: Glean tenant migration job
+templates:
+  - apollo/glean-migration-job.yaml
+tests:
+  - it: is absent by default
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: stays disabled when only apply is true
+    set:
+      apollo.singleTenant.gleanMigration.apply: true
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: runs validation when only enabled
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+    asserts:
+      - isKind:
+          of: Job
+      - equal:
+          path: metadata.labels["composio.dev/glean-migration-scope"]
+          value: other-organizations
+      - equal:
+          path: spec.template.spec.containers[0].env[0]
+          value: {name: MIGRATION_MODE, value: dry-run}
+      - equal:
+          path: spec.template.spec.containers[0].env[2].valueFrom.secretKeyRef
+          value: {name: composio-composio-secrets, key: POSTGRES_URL}
+      - equal:
+          path: spec.template.spec.containers[0].env[5].valueFrom.secretKeyRef
+          value: {name: composio-composio-secrets, key: COMPOSIO_API_KEY}
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "MIGRATION_STRATEGY")]
+  - it: accepts the equivalent explicit strategy from Glean .52
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+      apollo.singleTenant.gleanMigration.strategy: keep-org-by-key
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MIGRATION_MODE, value: dry-run}
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "MIGRATION_STRATEGY")]
+  - it: rejects old archive settings before an apply can broaden deletion
+    set:
+      apollo.singleTenant.gleanMigration: {enabled: true, apply: true, strategy: archive-empty-tenant}
+    asserts:
+      - failedTemplate:
+          errorMessage: This gleanMigration.strategy is retired. Remove it and use apply=false to preview permanent deletion outside the API key's organization.
+  - it: rejects the retired lookup strategy on a dry run
+    set:
+      apollo.singleTenant.gleanMigration: {enabled: true, strategy: find-org-by-key}
+    asserts:
+      - failedTemplate:
+          errorMessage: This gleanMigration.strategy is retired. Remove it and use apply=false to preview permanent deletion outside the API key's organization.
+  - it: rejects unknown strategies
+    set:
+      apollo.singleTenant.gleanMigration: {enabled: true, strategy: unknown}
+    asserts:
+      - failedTemplate:
+          errorMessage: This gleanMigration.strategy is retired. Remove it and use apply=false to preview permanent deletion outside the API key's organization.
+  - it: rejects a malformed legacy digest if supplied
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+      apollo.singleTenant.gleanMigration.apply: true
+      apollo.singleTenant.gleanMigration.planDigest: wrong
+    asserts:
+      - failedTemplate:
+          errorMessage: gleanMigration.planDigest must be a 64-character lowercase hex string when supplied
+  - it: rejects a quoted false instead of treating it as truthy
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+      apollo.singleTenant.gleanMigration.apply: "false"
+    asserts:
+      - failedTemplate:
+          errorMessage: gleanMigration.enabled and gleanMigration.apply must be booleans
+  - it: runs an independent apply Job using the configured Secrets and only the apply switch
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+      apollo.singleTenant.gleanMigration.apply: true
+      apollo.singleTenant.gleanMigration.projectKeySecret: {name: operator-secret, key: active}
+      apollo.dbInit.databaseSecret: {name: db-migration, key: url}
+    asserts:
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-gln-apply
+      - equal:
+          path: spec.template.spec.containers[0].env[0].value
+          value: apply
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "EXPECTED_PLAN")]
+      - equal:
+          path: spec.template.spec.containers[0].env[2].valueFrom.secretKeyRef
+          value: {name: db-migration, key: url}
+      - equal:
+          path: spec.template.spec.containers[0].env[5].valueFrom.secretKeyRef
+          value: {name: operator-secret, key: active}
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "MIGRATION_STRATEGY")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "MIGRATION_FORCE")]
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "MIGRATION_TARGET_ID")]
+  - it: honors a legacy digest when explicitly supplied for apply
+    set:
+      apollo.singleTenant.gleanMigration.enabled: true
+      apollo.singleTenant.gleanMigration.apply: true
+      apollo.singleTenant.gleanMigration.planDigest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EXPECTED_PLAN, value: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  - it: allows a legacy empty targetId and previews the API key plan
+    set:
+      apollo.singleTenant.gleanMigration: {enabled: true, targetId: ""}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: MIGRATION_MODE, value: dry-run}
+      - notExists:
+          path: spec.template.spec.containers[0].env[?(@.name == "MIGRATION_TARGET_ID")]
+  - it: rejects an old single-target preview
+    set:
+      apollo.singleTenant.gleanMigration: {enabled: true, targetId: ok_example}
+    asserts:
+      - failedTemplate:
+          errorMessage: gleanMigration.targetId is no longer supported. Remove it and run a fresh dry run with apply=false to see all targets selected by the API key.
+  - it: refuses to broaden an old single-target apply
+    set:
+      apollo.singleTenant.gleanMigration: {enabled: true, targetId: pr_example, apply: true}
+    asserts:
+      - failedTemplate:
+          errorMessage: gleanMigration.targetId is no longer supported. Remove it and run a fresh dry run with apply=false to see all targets selected by the API key.
+  - it: rejects a non-string target including a false boolean
+    set:
+      apollo.singleTenant.gleanMigration: {enabled: true, targetId: false}
+    asserts:
+      - failedTemplate:
+          errorMessage: gleanMigration.targetId is no longer supported. Remove it and run a fresh dry run with apply=false to see all targets selected by the API key.
+  - it: rejects the removed force switch when false
+    set:
+      apollo.singleTenant.gleanMigration: {enabled: true, force: false, apply: true}
+    asserts:
+      - failedTemplate:
+          errorMessage: Remove gleanMigration.force and preview the migration with apply=false.
+  - it: rejects the removed force switch when true
+    set:
+      apollo.singleTenant.gleanMigration: {enabled: true, force: true}
+    asserts:
+      - failedTemplate:
+          errorMessage: Remove gleanMigration.force and preview the migration with apply=false.
+  - it: blocks an implicit legacy archive apply until a new deletion plan succeeds
+    release: &upgrade {name: glean, namespace: tenant, upgrade: true}
+    set: &apply
+      apollo.singleTenant.gleanMigration: {enabled: true, apply: true}
+    kubernetesProvider:
+      scheme: &jobScheme
+        "batch/v1/Job":
+          gvr: {group: batch, version: v1, resource: jobs}
+          namespaced: true
+      objects:
+        - &legacyApply
+          apiVersion: batch/v1
+          kind: Job
+          metadata: {name: glean-gln-apply, namespace: tenant, creationTimestamp: "2026-01-02T12:00:00Z"}
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: injected-sidecar
+                  - name: glean-migration
+                    env: [{name: MIGRATION_STRATEGY, value: archive-empty-tenant}]
+    asserts: &requiresPlan
+      - failedTemplate:
+          errorMessage: A previous Glean apply Job used a retired strategy. Run this chart with apply=false and review the deletion plan before setting apply=true.
+  - it: ignores an unmarked check retained from an older chart
+    release: *upgrade
+    set: *apply
+    kubernetesProvider:
+      scheme: *jobScheme
+      objects:
+        - *legacyApply
+        - &checkJob
+          apiVersion: batch/v1
+          kind: Job
+          metadata: &checkMetadata {name: glean-gln-check, namespace: tenant}
+          status: {succeeded: 1.0, completionTime: "2026-01-02T13:00:00Z"}
+    asserts: *requiresPlan
+  - it: ignores a unified check completed before the legacy apply
+    release: *upgrade
+    set: *apply
+    kubernetesProvider:
+      scheme: *jobScheme
+      objects:
+        - *legacyApply
+        - <<: *checkJob
+          metadata: &markedCheck
+            <<: *checkMetadata
+            labels: {composio.dev/glean-migration-scope: other-organizations}
+          status: {succeeded: 1.0, completionTime: "2026-01-01T13:00:00Z"}
+    asserts: *requiresPlan
+  - it: accepts a successful unified check following the legacy apply
+    release: *upgrade
+    set: *apply
+    kubernetesProvider:
+      scheme: *jobScheme
+      objects:
+        - *legacyApply
+        - <<: *checkJob
+          metadata: *markedCheck
+    asserts:
+      - equal:
+          path: metadata.name
+          value: glean-gln-apply
+  - it: waits for the new check to succeed before replacing the legacy apply
+    release: *upgrade
+    set: *apply
+    kubernetesProvider:
+      scheme: *jobScheme
+      objects:
+        - *legacyApply
+        - <<: *checkJob
+          metadata: *markedCheck
+          status: {}
+    asserts: *requiresPlan
+  - it: lets an existing full-deletion apply continue without an extra check
+    release: *upgrade
+    set: *apply
+    kubernetesProvider:
+      scheme: *jobScheme
+      objects:
+        - <<: *legacyApply
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: injected-sidecar
+                    env: [{name: MIGRATION_STRATEGY, value: archive-empty-tenant}]
+                  - name: glean-migration
+                    env: [{name: MIGRATION_STRATEGY, value: keep-org-by-key}]
+    asserts:
+      - equal:
+          path: metadata.name
+          value: glean-gln-apply

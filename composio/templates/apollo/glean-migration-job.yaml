@@ -1,0 +1,135 @@
+{{- $defaults := dict "enabled" false "apply" false "planDigest" "" "projectKeySecret" (dict "name" "" "key" "COMPOSIO_API_KEY") }}
+{{- $migration := mergeOverwrite $defaults ((.Values.apollo.singleTenant | default dict).gleanMigration | default dict) }}
+{{- if not (and (kindIs "bool" $migration.enabled) (kindIs "bool" $migration.apply)) }}
+{{- fail "gleanMigration.enabled and gleanMigration.apply must be booleans" }}
+{{- end }}
+{{- if $migration.enabled }}
+{{- if hasKey $migration "force" }}
+{{- fail "Remove gleanMigration.force and preview the migration with apply=false." }}
+{{- end }}
+{{- if and (hasKey $migration "targetId") (not (deepEqual $migration.targetId "")) }}
+{{- fail "gleanMigration.targetId is no longer supported. Remove it and run a fresh dry run with apply=false to see all targets selected by the API key." }}
+{{- end }}
+{{- if and (hasKey $migration "strategy") (not (deepEqual $migration.strategy "keep-org-by-key")) }}
+{{- fail "This gleanMigration.strategy is retired. Remove it and use apply=false to preview permanent deletion outside the API key's organization." }}
+{{- end }}
+{{- if and .Release.IsUpgrade $migration.apply }}
+{{- /* An old apply override may omit strategy because the previous chart defaulted to archiving. */}}
+{{- with $previousApply := lookup "batch/v1" "Job" .Release.Namespace (printf "%s-gln-apply" .Release.Name) }}
+{{- $previousStrategy := "" }}
+{{- range $container := $previousApply.spec.template.spec.containers }}
+{{- range $container.env }}
+{{- if and (eq $container.name "glean-migration") (eq .name "MIGRATION_STRATEGY") }}
+{{- $previousStrategy = .value }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and $previousStrategy (ne $previousStrategy "keep-org-by-key") }}
+{{- $check := lookup "batch/v1" "Job" $.Release.Namespace (printf "%s-gln-check" $.Release.Name) }}
+{{- $scope := dig "metadata" "labels" "composio.dev/glean-migration-scope" "" $check }}
+{{- $status := $check.status | default dict }}
+{{- if not (and
+      (eq $scope "other-organizations")
+      (gt (int $status.succeeded) 0)
+      (ge (default "" $status.completionTime) $previousApply.metadata.creationTimestamp)) }}
+{{- fail "A previous Glean apply Job used a retired strategy. Run this chart with apply=false and review the deletion plan before setting apply=true." }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $useExpectedPlan := and $migration.apply (not (deepEqual $migration.planDigest "")) }}
+{{- if and $useExpectedPlan (not (and (kindIs "string" $migration.planDigest) (regexMatch "^[a-f0-9]{64}$" $migration.planDigest))) }}
+{{- fail "gleanMigration.planDigest must be a 64-character lowercase hex string when supplied" }}
+{{- end }}
+{{- $mode := ternary "apply" "dry-run" $migration.apply }}
+{{- $core := include "composio.coreSecretName" . }}
+{{- $databaseSecret := .Values.apollo.dbInit.databaseSecret | default dict }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-gln-{{ ternary "apply" "check" $migration.apply }}
+  labels:
+    {{- include "composio.labels" . | nindent 4 }}
+    composio.dev/glean-migration-scope: other-organizations
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- if .Values.replicated.enabled }}
+      {{- include "replicated.imagePullSecrets" . | nindent 6 }}
+      {{- else if .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml .Values.global.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      {{- with .Values.apollo.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.apollo.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.apollo.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: glean-migration
+          image: {{ include "composio.imageReference" (dict "image" .Values.apollo.image "context" .) | quote }}
+          imagePullPolicy: {{ .Values.apollo.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          command: ["/usr/local/bin/bun", "--eval"]
+          args:
+            - |
+              {{- .Files.Get "files/glean-migration.mjs" | nindent 14 }}
+              await main();
+          env:
+            - name: MIGRATION_MODE
+              value: {{ $mode | quote }}
+            - name: APOLLO_URL
+              value: {{ printf "http://%s-apollo:%v" .Release.Name .Values.apollo.service.port | quote }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  {{- if $databaseSecret.name }}
+                  name: {{ $databaseSecret.name | quote }}
+                  key: {{ required "apollo.dbInit.databaseSecret.key is required" $databaseSecret.key | quote }}
+                  {{- else }}
+                  name: {{ $core | quote }}
+                  key: POSTGRES_URL
+                  {{- end }}
+            - name: ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $core | quote }}
+                  key: COMPOSIO_ADMIN_TOKEN
+            - name: SIGNING_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $core | quote }}
+                  key: ENCRYPTION_KEY
+            - name: DEPLOYED_PROJECT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default $core $migration.projectKeySecret.name | quote }}
+                  key: {{ required "gleanMigration.projectKeySecret.key is required" $migration.projectKeySecret.key | quote }}
+            {{- if $useExpectedPlan }}
+            - name: EXPECTED_PLAN
+              value: {{ $migration.planDigest | quote }}
+            {{- end }}
+          {{- if .Values.databaseTls.enabled }}
+          volumeMounts:
+            {{- include "composio.databaseTlsMount" . | nindent 12 }}
+      volumes:
+        {{- include "composio.databaseTlsVolume" . | nindent 8 }}
+          {{- end }}
+{{- end }}
