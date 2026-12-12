@@ -116,11 +116,9 @@ apollo:
     # -- Print tenant structure diagnostics on Apollo startup without requiring caps. Apollo only uses this when SELF_HOSTED=true.
     logDiagnostics: false
     gleanMigration:
-      # -- Render a one-off Job to validate this Glean installation.
+      # -- Run the Glean migration Job using the active project API key to identify the organization to keep.
       enabled: false
-      # -- Use archive-empty-tenant to check whether an empty tenant can be archived, find-org-by-key for read-only lookup, or keep-org-by-key for permanent deletion outside the API key’s organization.
-      strategy: archive-empty-tenant
-      # -- Apply the selected strategy after rechecking the live data under database locks.
+      # -- Plan changes by default. Set true to permanently delete all other organizations, their projects and their owned data after rechecking the plan.
       apply: false
       projectKeySecret:
         # -- Secret holding the input project API key. Defaults to secret.name.

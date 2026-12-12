@@ -454,9 +454,13 @@ The lock timeout is three seconds, and the Kubernetes Job deadline is five minut
 
 #### Keep the organization selected by the API key
 
-Use `keep-org-by-key` on a chart version that includes it. The published
-`0.2.87-glean.49` chart does not have this strategy. Its `find-org-by-key`
-lookup remains read-only on upgrade.
+The migration is disabled by default. Enable it with `apply: false` to preview the
+deletion plan. When upgrading from Glean-Stable `0.2.87-glean.52` or earlier,
+remove any `strategy` setting and any prior apply override, and run this preview
+on the new chart before applying. An older preview may have covered only an empty
+tenant or a read-only organization lookup. If Helm reports a retired strategy when
+reusing values, pass `--reset-values` with the installation’s complete values
+file and the new validation override.
 
 Supply the **active project API key used by this installation’s client traffic**
 through a Secret in the release namespace. That key is the only tenant input.
@@ -477,7 +481,6 @@ apollo:
   singleTenant:
     gleanMigration:
       enabled: true
-      strategy: keep-org-by-key
       apply: false
       projectKeySecret:
         name: glean-client-credentials  # Your Secret name
@@ -523,31 +526,12 @@ Apply rebuilds the scope from the current key and live database under locks.
 If the key or inventory changes, the organizations affected can change too.
 After success, a repeat dry run with the same key returns `already-single-org`.
 
-#### Archive an empty tenant
-
-The default `archive-empty-tenant` strategy has three successful results.
-
-- `already-normalized` means the installation has one organization and one project.
-- `keep-existing-projects` means the alternate project in the legacy/identify
-  pair has an active key and zero active auth configs and connected accounts. Both
-  projects and their keys stay active. The dry-run completes the check.
-- `archive-empty-tenant` identifies an empty alternate with no active key. Review the
-  `keep` and `archive` IDs before approving the soft deletion of the alternate project,
-  organization and administrator membership. Dependent records or customized settings
-  on an archive candidate require manual review.
-
-Auth configs and connected accounts must belong to the project behind the deployed
-key. Data in both projects requires manual review. Zero auth configs and connected
-accounts are valid for Glean-managed auth. A legacy hash-only key can authenticate
-even when it has no recoverable ciphertext.
-
 #### Apply the migration
 
-Schedule a quiet window for tenant writes. Keep the same release, namespace, Secret,
-strategy and validation values. Create a separate `glean-apply.yaml` containing only
-the override below. The Job checks the live installation under database locks.
-With `keep-org-by-key`, apply permanently deletes all organizations other than the one identified by the key.
-An `archive-empty-tenant` apply archives only a currently eligible empty tenant.
+Schedule a quiet window for tenant writes. Keep the same release, namespace, Secret
+and validation values. Create a separate `glean-apply.yaml` containing only the
+override below. The Job rechecks the live installation under database locks before
+it permanently deletes the other organizations and their owned data.
 
 ```yaml
 apollo:
@@ -564,7 +548,6 @@ kubectl logs -n composio job/composio-gln-apply
 ```
 
 Verify that Glean can still list its expected auth configs and use an existing
-connection with its client key. For `keep-org-by-key`, rerun with `apply: false`
-and confirm `already-single-org`. After archiving an empty tenant, confirm
-`already-normalized`. Disable the Job and remove the apply override from routine
+connection with its client key. Rerun with `apply: false` and confirm
+`already-single-org`. Disable the Job and remove the apply override from routine
 upgrades. Tenant creation caps and the bootstrap identity for future provisioning are separate settings.
