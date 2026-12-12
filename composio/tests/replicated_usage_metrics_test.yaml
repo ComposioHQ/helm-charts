@@ -46,9 +46,10 @@ tests:
                 secretKeyRef: {name: composio-runtime, key: POSTGRES_URL}
             - name: REPLICATED_SDK_URL
               value: "http://replicated.customer.svc:3000"
-      - matchRegex:
-          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
-          pattern: "/api/v1/app/custom-metrics"
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].command
+          value: ["node", "/base/packages/db/dist/report-usage.cjs"]
+      - notExists: {path: "spec.jobTemplate.spec.template.spec.containers[0].args"}
       - equal:
           path: spec.jobTemplate.spec.template.spec.imagePullSecrets
           value: [{name: composio-runner-registry}]

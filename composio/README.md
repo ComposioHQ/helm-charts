@@ -474,7 +474,9 @@ python3 composio/scripts/test_managed_vpc_rbac.py
 
 ### Daily Replicated usage metrics
 
-Reporting is off by default. To enable it on a connected installation with Kubernetes 1.27 or later, add the following to your Helm values.
+Reporting is off by default. It requires Kubernetes 1.27 or later and an Apollo DB
+init image that includes the platform reporter at `/base/packages/db/dist/report-usage.cjs`.
+Upgrade the image before enabling reporting on a connected installation.
 
 ```yaml
 replicated:
@@ -483,8 +485,9 @@ replicated:
     enabled: true
 ```
 
-At **00:10 UTC** each day, a CronJob runs one read-only query against Apollo's
-PostgreSQL database. It sends the report date and 12 numbers to the in-cluster
+At **00:10 UTC** each day, a CronJob runs the platform's Prisma reporter in a
+read-only transaction against Apollo's PostgreSQL database. It sends the report
+date and 12 numbers to the in-cluster
 [Replicated SDK custom metrics API](https://docs.replicated.com/vendor/custom-metrics)
 using `PATCH /api/v1/app/custom-metrics`. The SDK forwards them through its existing
 reporting connection to Replicated. The report excludes OAuth tokens, tool inputs
@@ -506,11 +509,11 @@ exclude deleted records. Users are distinct within each project.
 | `new_connections_1d` | Connections created yesterday, including incomplete sign-ins. |
 | `expired_connections_1d` | Connections still expired from a refresh failure and last updated yesterday. Excludes abandoned sign-ins. This estimate can miss recovered accounts or count a later edit because Apollo stores current status and last update time. |
 
-Call metrics reflect the execution records retained in `self_hosted.tool_execution_logs_self_hosted`.
-The job reuses the Apollo DB init image's Node.js runtime and `pg` driver. It reads
+Call metrics reflect the execution records retained by Apollo. The job reads
 `POSTGRES_URL` from the runtime Secret by default. To restrict database privileges,
-set `replicated.usageMetrics.databaseSecret.name` and `.key` to a dedicated URL with
-read access to that table and `public.connected_accounts`.
+configure `replicated.usageMetrics.databaseSecret.name` and
+`replicated.usageMetrics.databaseSecret.key` for a dedicated database URL with
+read access to Apollo's self-hosted tool execution logs and connected accounts.
 
 Set `replicated.usageMetrics.enabled: false` to stop future runs. This leaves the
 SDK's built-in instance reporting and previously reported data unchanged. The chart

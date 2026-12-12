@@ -44,14 +44,10 @@ spec:
           {{- end }}
           containers:
             - name: usage-metrics
-              # Reuse the packaged Node runtime and pg driver without running migrations.
+              # Run the platform reporter instead of the default migration entrypoint.
               image: {{ include "composio.imageReference" (dict "image" .Values.apollo.dbInit.image "context" .) | quote }}
               imagePullPolicy: {{ .Values.apollo.dbInit.image.pullPolicy }}
-              workingDir: /base
-              command: ["node", "-e"]
-              args:
-                - |
-                  {{- required "Missing usage metrics script" (.Files.Get "scripts/usage-metrics.cjs") | nindent 18 }}
+              command: ["node", "/base/packages/db/dist/report-usage.cjs"]
               env:
                 - name: DATABASE_URL
                   valueFrom:

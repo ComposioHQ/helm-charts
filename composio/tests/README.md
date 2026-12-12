@@ -16,18 +16,6 @@ Or using our test runner (which will auto-install the plugin):
 ./run-tests.sh
 ```
 
-## Daily usage report integration test
-
-Use Node.js 22 or later with `pg` 8.x on the module path. Set
-`USAGE_TEST_DATABASE_URL` to a local PostgreSQL connection URL with permission to
-create databases. The test creates a disposable database, loads synthetic records,
-checks the reporter's HTTP requests against a loopback server and drops the
-database on completion. Run from the repository root.
-
-```bash
-node --test composio/tests/usage_metrics.test.cjs
-```
-
 ## 🏗️ Test Structure
 
 ### Test Files
