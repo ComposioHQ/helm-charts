@@ -23,6 +23,14 @@ replicated:
   enabled: true
   registry: artifacts.composio.io # Change for custom domain
   app: "composio-rodent"
+  usageMetrics:
+    # -- Send daily aggregate usage to the in-cluster Replicated SDK on connected installations.
+    enabled: false
+    databaseSecret:
+      # -- Optional Secret with a read-only Apollo database URL. Defaults to the runtime secret.name.
+      name: ""
+      # -- Key in the usage metrics database Secret.
+      key: POSTGRES_URL
 # Global configuration applied across all services
 global:
   # -- Environment name (e.g., development, staging, production)

@@ -1,0 +1,85 @@
+{{- if and .Values.replicated.enabled (eq .Values.replicated.usageMetrics.enabled true) (not .Values.replicated.isAirgap) }}
+{{- $sdk := .Subcharts.replicated }}
+{{- $scheme := ternary "https" "http" (not (empty $sdk.Values.tlsCertSecretName)) }}
+{{- $database := .Values.replicated.usageMetrics.databaseSecret }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Release.Name | trunc 38 | trimSuffix "-" }}-usage-metrics
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: usage-metrics
+spec:
+  schedule: "10 0 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/instance: {{ .Release.Name }}
+            app.kubernetes.io/component: usage-metrics
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          {{- include "replicated.imagePullSecrets" . | nindent 10 }}
+          {{- with .Values.apollo.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.apollo.affinity }}
+          affinity:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.apollo.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: usage-metrics
+              # Reuse the packaged Node runtime and pg driver without running migrations.
+              image: {{ include "composio.imageReference" (dict "image" .Values.apollo.dbInit.image "context" .) | quote }}
+              imagePullPolicy: {{ .Values.apollo.dbInit.image.pullPolicy }}
+              workingDir: /base
+              command: ["node", "-e"]
+              args:
+                - |
+                  {{- required "Missing usage metrics script" (.Files.Get "scripts/usage-metrics.cjs") | nindent 18 }}
+              env:
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ default (include "composio.coreSecretName" .) $database.name | quote }}
+                      key: {{ required "replicated.usageMetrics.databaseSecret.key is required" $database.key | quote }}
+                - name: REPLICATED_SDK_URL
+                  value: {{ printf "%s://%s.%s.svc:%d" $scheme (include "replicated.serviceName" $sdk) (include "replicated.namespace" $sdk) (int $sdk.Values.service.port) | quote }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                runAsNonRoot: true
+                runAsUser: 1001
+                capabilities:
+                  drop: ["ALL"]
+                seccompProfile:
+                  type: RuntimeDefault
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: 250m
+                  memory: 256Mi
+              {{- if .Values.databaseTls.enabled }}
+              volumeMounts:
+                {{- include "composio.databaseTlsMount" . | nindent 16 }}
+          volumes:
+            {{- include "composio.databaseTlsVolume" . | nindent 12 }}
+              {{- end }}
+{{- end }}
