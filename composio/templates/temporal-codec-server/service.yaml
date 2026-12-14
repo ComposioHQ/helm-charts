@@ -1,0 +1,18 @@
+{{- if .Values.codecServer.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-temporal-codec-server
+  labels:
+    app: temporal-codec-server
+    release: {{ .Release.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  type: {{ .Values.codecServer.service.type }}
+  ports:
+    - port: {{ .Values.codecServer.service.port }}
+      targetPort: {{ .Values.codecServer.service.port }}
+  selector:
+    app: temporal-codec-server
+    release: {{ .Release.Name }}
+{{- end }}

@@ -13,6 +13,9 @@ data:
   GOOGLE_APPLICATION_CREDENTIALS: "{{ .Values.apollo.googleServiceAccount.mountPath }}/key.json"
   {{- end }}
   AWS_REGION: {{ .Values.aws.region | quote }}
+  {{- with .Values.queues.sqsConfig }}
+  SQS_CONFIG: {{ . | quote }}
+  {{- end }}
   COMPOSIO_ENV: "production"
   USE_CLICKHOUSE_FOR_LOGS: "false"
   SELF_HOSTED: "true"

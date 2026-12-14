@@ -29,6 +29,8 @@ global:
   environment: development
   # -- Domain name for the deployment
   domain: localhost
+  # -- Extra /etc/hosts entries on app pods.
+  hostAliases: []
   # -- Disable preflight checks that depend on Kubernetes Secrets.
   disableK8SecretCheck: false
   # Container registry configuration
@@ -375,6 +377,68 @@ thermos:
     secretKey: "THERMOS_WORKER_DB"
     # -- Worker database created by postgres-init-job when databaseMigration.enabled=true.
     databaseName: "thermos_workerdb"
+  # How Thermos reaches Temporal when features.temporal is true.
+  # Leave hostPort empty to use the bundled frontend. Set it for Temporal Cloud
+  # or the local dev server. Keep these namespace names aligned with
+  # temporal.server.config.namespaces.namespace when the bundled server creates them.
+  temporal:
+    # -- Frontend host:port. Empty uses the bundled Temporal frontend.
+    hostPort: ""
+    # -- Set false for Temporal Cloud, which requires TLS. Bundled and local dev servers are plaintext.
+    disableTls: true
+    # -- Block Thermos startup until the namespaces below exist. Set false for Temporal Cloud.
+    waitForNamespaces: true
+    namespaces:
+      # -- Namespace for miscellaneous workers. Thermos reads TEMPORAL_CLOUD_NAMESPACE.
+      miscellaneous: default
+      # -- Webhook trigger namespace.
+      webhook: webhook
+      # -- Batched polling trigger namespace.
+      batchedPolling: batched-polling
+      # -- Timer-shard namespace.
+      timerShards: timer-shards
+    apiKeys:
+      # -- Secret holding per-namespace API keys. Empty uses secret.name. Keys are optional.
+      secretName: ""
+      # -- Key for the miscellaneous namespace. Thermos reads TEMPORAL_API_KEY.
+      miscellaneous: TEMPORAL_API_KEY
+      # -- Key for the webhook namespace. The env var name is TEMPORAL_WEBHOOK_API_KEY_VAR.
+      webhook: TEMPORAL_WEBHOOK_API_KEY_VAR
+      # -- Key for the batched-polling namespace.
+      batchedPolling: TEMPORAL_BATCHED_POLLING_API_KEY
+      # -- Key for the timer-shards namespace.
+      timerShards: TEMPORAL_TIMER_SHARDS_API_KEY
+  # S3 bucket for Temporal payloads that exceed the inline size limit.
+  artifacts:
+    # -- LARGE_PAYLOAD_S3_BUCKET. Empty leaves the variable unset and the timer-shard poller skips itself.
+    bucket: ""
+    # -- Also set ISVC_LARGE_PAYLOAD_S3_BUCKET to the same bucket.
+    shareWithInterService: true
+  # LocalStack or any non-AWS endpoint. Leave empty on EKS with IRSA.
+  aws:
+    staticCredentials:
+      # -- Read AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY from a secret.
+      enabled: false
+      # -- Secret name. Empty uses secret.name.
+      secretName: ""
+      # -- Secret key for the access key id.
+      accessKeyIdKey: AWS_ACCESS_KEY_ID
+      # -- Secret key for the secret access key.
+      secretAccessKeyKey: AWS_SECRET_ACCESS_KEY
+    # -- AWS_ENDPOINT_URL for every service.
+    endpointUrl: ""
+    # -- AWS_ENDPOINT_URL_S3. Also sets AWS_S3_USE_PATH_STYLE for LocalStack.
+    endpointUrlS3: ""
+    # -- AWS_ENDPOINT_URL_SQS.
+    endpointUrlSqs: ""
+    # -- AWS_ENDPOINT_URL_KMS.
+    endpointUrlKms: ""
+  timerShards:
+    seed:
+      # -- Insert num_shards into workerdb when the row is missing. Requires thermos.workerDb.enabled.
+      enabled: false
+      # -- Shard count written only when the row does not already exist.
+      numShards: 1
   # -- Additional init containers for Thermos. Mount `thermos-secrets` to populate `.Values.thermos.secretsDir`.
   additionalInitContainers: []
   # -- Additional volume mounts for the main container
@@ -561,6 +625,52 @@ thermosMiscWorkers:
     limits:
       memory: "2Gi"
       cpu: "1"
+codecServer:
+  # -- Deploy the codec server.
+  enabled: false
+  replicaCount: 1
+  image:
+    # -- Codec server image repository (used when imageName is not set)
+    repository: composio-self-host/temporal-codec-server
+    # -- Codec server image tag
+    tag: "r20260501_01"
+    # -- Image pull policy
+    pullPolicy: Always
+    # -- Full image name (optional, overrides repository:tag if set)
+    imageName: ""
+  service:
+    # -- Service type. Keep ClusterIP. The Temporal Cloud UI uses codecServer.ingress over HTTPS, then this Service.
+    type: ClusterIP
+    # -- HTTP port. The UI calls POST /encode and POST /decode.
+    port: 8081
+  # -- none leaves /decode open for a port-forward. temporal-cloud-jwt requires the Cloud UI user token.
+  auth: none
+  # -- CORS origin. Empty uses * when auth is none, and https://cloud.temporal.io when auth is temporal-cloud-jwt.
+  corsOrigin: ""
+  # -- JWKS for temporal-cloud-jwt. The browser sends Authorization: Bearer from Pass user access token.
+  jwksUrl: "https://login.tmprl.cloud/.well-known/jwks.json"
+  ingress:
+    # -- Enable the HTTPS ingress the Temporal Cloud UI calls. Leave the Service as ClusterIP.
+    enabled: false
+    # -- Ingress class name
+    className: ""
+    # -- Ingress annotations merged with the ssl-redirect annotation.
+    annotations: {}
+    # -- Public hostname. Empty uses codec.<global.domain>.
+    host: ""
+    # -- TLS configuration. Required for https://cloud.temporal.io.
+    tls: []
+  # -- Secret key, in secret.name, whose value is TEMPORAL_CODEC_ENCRYPTION_KEY.
+  encryptionKeySecretKey: TEMPORAL_CODEC_ENCRYPTION_KEY
+  # -- metadata encryption-key-id. One value per customer.
+  keyId: customer
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
 dbInit:
   # Kubernetes job configuration
   job:
@@ -662,6 +772,10 @@ temporal:
         namespace:
           - name: default
             retention: 7d
+          - name: webhook
+            retention: 10d
+          - name: batched-polling
+            retention: 10d
           - name: timer-shards
             retention: 10d
     # Temporal frontend service configuration
@@ -904,6 +1018,11 @@ otel:
     serviceVersion: "1.0.0"
     # -- HTTP endpoint for metrics
     metricsEndpoint: "http://composio-otel-collector:4318/v1/metrics"
+  codecServer:
+    # -- Codec server service name
+    serviceName: "temporal-codec-server"
+    # -- Codec server service version
+    serviceVersion: "1.0.0"
   # OpenTelemetry Collector configuration
   collector:
     # -- Enable OTEL collector
@@ -1086,6 +1205,12 @@ otel:
             processors: [memory_limiter, batch]
             # -- Metrics exporters
             exporters: [debug, prometheus]
+# SQS_CONFIG for Apollo and Thermos. Empty leaves polling-wake and webhook-events off.
+# polling-wake is region and url. webhook-events adds offload and encryption.kms_key_arn.
+# Omit visibility_timeout_seconds so Thermos uses 60 seconds, matching the queue.
+queues:
+  # -- JSON object rendered as SQS_CONFIG on Apollo and Thermos.
+  sqsConfig: ""
 # AWS configuration
 aws:
   # -- AWS region

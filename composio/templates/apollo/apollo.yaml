@@ -51,6 +51,7 @@ spec:
       securityContext:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- include "composio.hostAliases" . | nindent 6 }}
       {{- with .Values.apollo.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

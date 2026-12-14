@@ -44,6 +44,7 @@ spec:
       securityContext:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- include "composio.hostAliases" . | nindent 6 }}
       {{- with .Values.thermos.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -166,6 +167,8 @@ spec:
                   optional: true
             - name: TOOLKIT_REGISTRY_DB_URL
               value: {{ include "composio.toolkitRegistryDbUrl" . | quote }}
+            {{- include "composio.temporalApiKeyEnv" . | nindent 12 }}
+            {{- include "composio.thermosAwsCredentialEnv" . | nindent 12 }}
             {{- if .Values.thermos.env }}
             {{- toYaml .Values.thermos.env | nindent 12 }}
             {{- end }}

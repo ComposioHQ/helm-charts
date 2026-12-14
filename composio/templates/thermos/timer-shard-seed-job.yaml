@@ -1,0 +1,42 @@
+{{- if and (eq (include "composio.temporalEnabled" .) "true") (eq (include "composio.thermosWorkerDbEnabled" .) "true") .Values.thermos.timerShards.seed.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-timer-shard-seed
+  labels:
+    app: timer-shard-seed
+    release: {{ .Release.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: timer-shard-seed
+        release: {{ .Release.Name }}
+    spec:
+      {{- include "composio.hostAliases" . | nindent 6 }}
+      restartPolicy: OnFailure
+      containers:
+        - name: seed
+          image: {{ .Values.databaseMigration.image | quote }}
+          env:
+            - name: THERMOS_WORKER_DB
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "composio.thermosWorkerDbSecretName" . }}
+                  key: {{ include "composio.thermosWorkerDbSecretKey" . }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              # Insert only. An existing row is the operator's shard count and must survive upgrade.
+              psql "$THERMOS_WORKER_DB" -v ON_ERROR_STOP=1 -c \
+                "INSERT INTO timer_shards_configs (key, value, updated_at) VALUES ('num_shards', '{{ .Values.thermos.timerShards.seed.numShards }}', NOW()) ON CONFLICT (key) DO NOTHING;"
+{{- end }}

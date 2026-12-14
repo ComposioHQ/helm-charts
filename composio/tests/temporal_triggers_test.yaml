@@ -1,0 +1,360 @@
+suite: temporal trigger wiring
+templates:
+  - thermos/thermos-config.yaml
+  - thermos/thermos.yaml
+  - thermos/timer-shard-seed-job.yaml
+  - temporal-codec-server/deployment.yaml
+  - temporal-codec-server/service.yaml
+  - temporal-codec-server/ingress.yaml
+tests:
+  - it: keeps temporal off by default
+    template: thermos/thermos-config.yaml
+    asserts:
+      - equal:
+          path: data.DISABLE_TEMPORAL
+          value: "true"
+      - notExists:
+          path: data.TEMPORAL_CLOUD_HOST_PORT
+      - notExists:
+          path: data.SQS_CONFIG
+      - notExists:
+          path: data.LARGE_PAYLOAD_S3_BUCKET
+
+  - it: does not render the codec server or the shard seed by default
+    template: temporal-codec-server/deployment.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: does not render the codec service by default
+    template: temporal-codec-server/service.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: does not render the shard seed when temporal is off
+    template: thermos/timer-shard-seed-job.yaml
+    set:
+      thermos.workerDb.enabled: true
+      thermos.timerShards.seed.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: points thermos at the bundled frontend and all four namespaces
+    template: thermos/thermos-config.yaml
+    set:
+      features.temporal: true
+    asserts:
+      - equal:
+          path: data.TEMPORAL_CLOUD_HOST_PORT
+          value: temporal-stack-frontend:7233
+      - equal:
+          path: data.TEMPORAL_CLOUD_NAMESPACE
+          value: default
+      - equal:
+          path: data.TEMPORAL_WEBHOOK_NAMESPACE
+          value: webhook
+      - equal:
+          path: data.TEMPORAL_BATCHED_POLLING_NAMESPACE
+          value: batched-polling
+      - equal:
+          path: data.TEMPORAL_TIMER_SHARDS_NAMESPACE
+          value: timer-shards
+      - equal:
+          path: data.DISABLE_TEMPORAL_TLS
+          value: "true"
+      - notExists:
+          path: data.DISABLE_TEMPORAL
+
+  - it: points thermos at an external frontend without tls
+    template: thermos/thermos-config.yaml
+    set:
+      features.temporal: true
+      thermos.temporal.hostPort: example.tmprl.cloud:7233
+      thermos.temporal.disableTls: false
+      thermos.temporal.namespaces.miscellaneous: polling-sts.abc
+      thermos.temporal.namespaces.webhook: webhook-sts.abc
+      thermos.artifacts.bucket: customer-payloads
+      queues.sqsConfig: '{"polling-wake":{"region":"us-east-1","url":"https://sqs.example/q"}}'
+      thermos.aws.endpointUrlSqs: http://localstack:4566
+    asserts:
+      - equal:
+          path: data.TEMPORAL_CLOUD_HOST_PORT
+          value: example.tmprl.cloud:7233
+      - equal:
+          path: data.DISABLE_TEMPORAL_TLS
+          value: "false"
+      - equal:
+          path: data.TEMPORAL_CLOUD_NAMESPACE
+          value: polling-sts.abc
+      - equal:
+          path: data.TEMPORAL_WEBHOOK_NAMESPACE
+          value: webhook-sts.abc
+      - equal:
+          path: data.LARGE_PAYLOAD_S3_BUCKET
+          value: customer-payloads
+      - equal:
+          path: data.ISVC_LARGE_PAYLOAD_S3_BUCKET
+          value: customer-payloads
+      - equal:
+          path: data.SQS_CONFIG
+          value: '{"polling-wake":{"region":"us-east-1","url":"https://sqs.example/q"}}'
+      - equal:
+          path: data.AWS_ENDPOINT_URL_SQS
+          value: http://localstack:4566
+      - equal:
+          path: data.AWS_REGION
+          value: us-east-1
+
+  - it: reads temporal api keys from the core secret when temporal is on
+    template: thermos/thermos.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      features.temporal: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TEMPORAL_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: composio-composio-secrets
+                key: TEMPORAL_API_KEY
+                optional: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TEMPORAL_WEBHOOK_API_KEY_VAR
+            valueFrom:
+              secretKeyRef:
+                name: composio-composio-secrets
+                key: TEMPORAL_WEBHOOK_API_KEY_VAR
+                optional: true
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-temporal-namespaces
+
+  - it: skips the namespace wait for temporal cloud
+    template: thermos/thermos.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      features.temporal: true
+      thermos.temporal.waitForNamespaces: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.initContainers
+          content:
+            name: wait-for-temporal-namespaces
+
+  - it: seeds num_shards without overwriting an existing row
+    template: thermos/timer-shard-seed-job.yaml
+    set:
+      features.temporal: true
+      thermos.workerDb.enabled: true
+      thermos.timerShards.seed.enabled: true
+      thermos.timerShards.seed.numShards: 4
+    asserts:
+      - isKind:
+          of: Job
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "ON CONFLICT \\(key\\) DO NOTHING"
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "'num_shards', '4'"
+
+  - it: deploys the codec server with the customer key in a secret
+    template: temporal-codec-server/deployment.yaml
+    set:
+      codecServer.enabled: true
+    asserts:
+      - isKind:
+          of: Deployment
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: ".*/composio-self-host/temporal-codec-server:r20260501_01$"
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: Always
+      - equal:
+          path: spec.template.spec.containers[0].env[2].valueFrom.secretKeyRef.key
+          value: TEMPORAL_CODEC_ENCRYPTION_KEY
+
+  - it: exposes the codec server service
+    template: temporal-codec-server/service.yaml
+    set:
+      codecServer.enabled: true
+    asserts:
+      - isKind:
+          of: Service
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - equal:
+          path: spec.ports[0].port
+          value: 8081
+
+  - it: leaves opentelemetry off unless the collector is enabled
+    template: temporal-codec-server/deployment.yaml
+    set:
+      codecServer.enabled: true
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_ENABLED
+          any: true
+
+  - it: exports opentelemetry to the collector when it is enabled
+    template: temporal-codec-server/deployment.yaml
+    set:
+      codecServer.enabled: true
+      otel.enabled: true
+      otel.environment: local
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_ENABLED
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_SERVICE_NAME
+            value: temporal-codec-server
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_EXPORTER_OTLP_ENDPOINT
+            value: composio-otel-collector:4317
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+            value: composio-otel-collector:4317
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_EXPORTER_OTLP_INSECURE
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_TRACES_EXPORTER
+            value: otlp
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_METRICS_EXPORTER
+            value: otlp
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_RESOURCE_ATTRIBUTES
+            value: service.name=temporal-codec-server,service.version=1.0.0,deployment.environment=local
+
+  - it: leaves codec auth open unless temporal cloud jwt is selected
+    template: temporal-codec-server/deployment.yaml
+    set:
+      codecServer.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TEMPORAL_CODEC_AUTH
+            value: none
+
+  - it: requires a temporal cloud user token when auth is temporal-cloud-jwt
+    template: temporal-codec-server/deployment.yaml
+    set:
+      codecServer.enabled: true
+      codecServer.auth: temporal-cloud-jwt
+      codecServer.corsOrigin: https://cloud.temporal.io
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TEMPORAL_CODEC_AUTH
+            value: temporal-cloud-jwt
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TEMPORAL_CODEC_CORS_ORIGIN
+            value: https://cloud.temporal.io
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TEMPORAL_CODEC_JWKS_URL
+            value: https://login.tmprl.cloud/.well-known/jwks.json
+
+  - it: does not render the codec ingress by default
+    template: temporal-codec-server/ingress.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: does not render the codec ingress when the server is off
+    template: temporal-codec-server/ingress.yaml
+    set:
+      codecServer.enabled: false
+      codecServer.ingress.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: exposes the codec server through https for the temporal cloud ui
+    template: temporal-codec-server/ingress.yaml
+    set:
+      codecServer.enabled: true
+      codecServer.ingress.enabled: true
+      codecServer.ingress.host: codec.example.com
+      codecServer.ingress.className: nginx
+      codecServer.ingress.tls:
+        - secretName: codec-tls
+          hosts:
+            - codec.example.com
+    asserts:
+      - isKind:
+          of: Ingress
+      - equal:
+          path: metadata.annotations["nginx.ingress.kubernetes.io/ssl-redirect"]
+          value: "true"
+      - equal:
+          path: spec.ingressClassName
+          value: nginx
+      - equal:
+          path: spec.rules[0].host
+          value: codec.example.com
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service.port.number
+          value: 8081
+      - equal:
+          path: spec.tls[0].secretName
+          value: codec-tls
+      - contains:
+          path: spec.tls[0].hosts
+          content: codec.example.com
+---
+suite: sqs config on apollo
+templates:
+  - apollo/apollo-configmap.yaml
+tests:
+  - it: leaves SQS_CONFIG unset until queues.sqsConfig is set
+    template: apollo/apollo-configmap.yaml
+    asserts:
+      - notExists:
+          path: data.SQS_CONFIG
+
+  - it: renders the same SQS_CONFIG Apollo and Thermos read
+    template: apollo/apollo-configmap.yaml
+    set:
+      queues.sqsConfig: '{"polling-wake":{"region":"us-east-1","url":"https://sqs.example/q"}}'
+    asserts:
+      - equal:
+          path: data.SQS_CONFIG
+          value: '{"polling-wake":{"region":"us-east-1","url":"https://sqs.example/q"}}'

@@ -15,14 +15,40 @@ data:
   REGISTRY_LOOKUP_CACHE_DIR: "/tmp/.lookup"
   SELF_HOSTED: "true"
   {{- if eq (include "composio.temporalEnabled" .) "true" }}
-  TEMPORAL_CLOUD_HOST_PORT: {{ printf "%s-frontend:7233" (.Values.temporal.fullnameOverride | default "temporal-stack") | quote }}
-  TEMPORAL_CLOUD_NAMESPACE: "default"
-  TEMPORAL_WEBHOOK_NAMESPACE: "webhook"
-  TEMPORAL_BATCHED_POLLING_NAMESPACE: "batched-polling"
-  TEMPORAL_TIMER_SHARDS_NAMESPACE: "timer-shards"
-  DISABLE_TEMPORAL_TLS: "true"
+  TEMPORAL_CLOUD_HOST_PORT: {{ include "composio.temporalHostPort" . | quote }}
+  TEMPORAL_CLOUD_NAMESPACE: {{ .Values.thermos.temporal.namespaces.miscellaneous | quote }}
+  TEMPORAL_WEBHOOK_NAMESPACE: {{ .Values.thermos.temporal.namespaces.webhook | quote }}
+  TEMPORAL_BATCHED_POLLING_NAMESPACE: {{ .Values.thermos.temporal.namespaces.batchedPolling | quote }}
+  TEMPORAL_TIMER_SHARDS_NAMESPACE: {{ .Values.thermos.temporal.namespaces.timerShards | quote }}
+  DISABLE_TEMPORAL_TLS: {{ include "composio.temporalDisableTls" . | quote }}
   {{- else }}
   DISABLE_TEMPORAL: "true"
+  {{- end }}
+  {{- with .Values.thermos.artifacts.bucket }}
+  LARGE_PAYLOAD_S3_BUCKET: {{ . | quote }}
+  {{- if $.Values.thermos.artifacts.shareWithInterService }}
+  ISVC_LARGE_PAYLOAD_S3_BUCKET: {{ . | quote }}
+  {{- end }}
+  {{- end }}
+  {{- with .Values.queues.sqsConfig }}
+  SQS_CONFIG: {{ . | quote }}
+  {{- end }}
+  {{- $thermosAws := .Values.thermos.aws | default dict }}
+  {{- if or $thermosAws.endpointUrl $thermosAws.endpointUrlS3 $thermosAws.endpointUrlSqs $thermosAws.endpointUrlKms .Values.thermos.artifacts.bucket }}
+  AWS_REGION: {{ .Values.aws.region | quote }}
+  {{- end }}
+  {{- with $thermosAws.endpointUrl }}
+  AWS_ENDPOINT_URL: {{ . | quote }}
+  {{- end }}
+  {{- with $thermosAws.endpointUrlS3 }}
+  AWS_ENDPOINT_URL_S3: {{ . | quote }}
+  AWS_S3_USE_PATH_STYLE: "true"
+  {{- end }}
+  {{- with $thermosAws.endpointUrlSqs }}
+  AWS_ENDPOINT_URL_SQS: {{ . | quote }}
+  {{- end }}
+  {{- with $thermosAws.endpointUrlKms }}
+  AWS_ENDPOINT_URL_KMS: {{ . | quote }}
   {{- end }}
   LAMBDA_USE_HTTP: "true"
   LAMBDA_USE_HTTP_ENDPOINT: "http://{{ include "composio.fullname" . }}-mercury.{{ .Release.Namespace }}.svc.cluster.local"

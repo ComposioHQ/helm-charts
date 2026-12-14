@@ -38,6 +38,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       restartPolicy: {{ .Values.dbInit.job.restartPolicy | default "OnFailure" }}
+      {{- include "composio.hostAliases" . | nindent 6 }}
       {{- with .Values.thermos.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
