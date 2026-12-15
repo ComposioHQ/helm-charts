@@ -169,6 +169,7 @@ spec:
               value: {{ include "composio.toolkitRegistryDbUrl" . | quote }}
             {{- include "composio.temporalApiKeyEnv" . | nindent 12 }}
             {{- include "composio.thermosAwsCredentialEnv" . | nindent 12 }}
+            {{- include "composio.temporalCodecEndpointEnv" . | nindent 12 }}
             {{- if .Values.thermos.env }}
             {{- toYaml .Values.thermos.env | nindent 12 }}
             {{- end }}

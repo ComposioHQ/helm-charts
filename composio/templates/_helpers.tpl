@@ -406,6 +406,17 @@ auth still starts. The webhook env name matches Thermos: TEMPORAL_WEBHOOK_API_KE
 {{- end }}
 
 {{/*
+Thermos sends workflow payloads to the codec Service when it is enabled.
+The SDK joins this URL with encode and decode, so the slash is required.
+*/}}
+{{- define "composio.temporalCodecEndpointEnv" -}}
+{{- if .Values.codecServer.enabled }}
+- name: TEMPORAL_CODEC_ENDPOINT
+  value: {{ printf "http://%s-temporal-codec-server:%v/" .Release.Name .Values.codecServer.service.port | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
 Static AWS keys for LocalStack or MinIO. Leave disabled when the pod uses IRSA.
 */}}
 {{- define "composio.thermosAwsCredentialEnv" -}}
