@@ -257,6 +257,9 @@ and the optional [autoscaling values profile](values-autoscaling.yaml).
 | rbac.create | bool | `false` | Create RBAC resources |
 | rbac.namespaced | bool | `true` | Use namespaced RBAC |
 | rbac.pspEnabled | bool | `false` | Enable Pod Security Policies |
+| replicated.usageMetrics.enabled | bool | `false` | Report daily aggregate usage to the in-cluster Replicated SDK. |
+| replicated.usageMetrics.databaseSecret.name | string | `""` | Optional Secret with a read-only Apollo database URL. Defaults to `secret.name`. |
+| replicated.usageMetrics.databaseSecret.key | string | `"POSTGRES_URL"` | Key containing the usage reporting database URL. |
 | serviceAccount.annotations | object | `{}` | Service account annotations |
 | serviceAccount.create | bool | `true` | Create service account |
 | serviceAccount.name | string | `""` | Service account name (generated if not specified) |
@@ -468,3 +471,50 @@ Regression check (requires Helm and PyYAML 6.0.3):
 ```bash
 python3 composio/scripts/test_managed_vpc_rbac.py
 ```
+
+### Daily Replicated usage metrics
+
+Reporting is off by default. It requires Kubernetes 1.27 or later and an Apollo DB
+init image that includes the platform reporter at `/base/packages/db/dist/report-usage.cjs`.
+Upgrade the image before enabling reporting on a connected installation.
+
+```yaml
+replicated:
+  enabled: true
+  usageMetrics:
+    enabled: true
+```
+
+At **00:10 UTC** each day, a CronJob runs the platform's Prisma reporter in a
+read-only transaction against Apollo's PostgreSQL database. It sends the report
+date and 12 numbers to the in-cluster
+[Replicated SDK custom metrics API](https://docs.replicated.com/vendor/custom-metrics)
+using `PATCH /api/v1/app/custom-metrics`. The SDK forwards them through its existing
+reporting connection to Replicated. The report excludes OAuth tokens, tool inputs
+and outputs, logs, error text, identifiers and toolkit names.
+
+In the Replicated Vendor Portal, open the customer's **Instance Details → Custom Metrics**.
+Check `report_date` for freshness and select a numeric metric to graph it.
+Daily and trailing windows cover complete UTC days ending at midnight. Counts
+exclude deleted records. Users are distinct within each project.
+
+| Report fields | Definition |
+| --- | --- |
+| `report_date` | Previous UTC day, in YYYY-MM-DD format. |
+| `tool_calls_success_1d`, `tool_calls_failed_1d` | Logged executions yesterday, split by the absence or presence of an error. |
+| `active_users_1d`, `active_users_7d`, `active_users_30d` | Users with at least one successful or failed execution in the window. |
+| `calls_per_user_p50_7d`, `calls_per_user_p90_7d` | Median and 90th percentile of seven-day call counts among users active in those seven days. Both are zero if no users were active. |
+| `active_toolkits_30d` | Distinct toolkits used in the last 30 days. |
+| `active_connections`, `onboarded_users` | Enabled, active connections and distinct users with one or more such connections at query time. |
+| `new_connections_1d` | Connections created yesterday, including incomplete sign-ins. |
+| `expired_connections_1d` | Connections still expired from a refresh failure and last updated yesterday. Excludes abandoned sign-ins. This estimate can miss recovered accounts or count a later edit because Apollo stores current status and last update time. |
+
+Call metrics reflect the execution records retained by Apollo. The job reads
+`POSTGRES_URL` from the runtime Secret by default. To restrict database privileges,
+configure `replicated.usageMetrics.databaseSecret.name` and
+`replicated.usageMetrics.databaseSecret.key` for a dedicated database URL with
+read access to Apollo's self-hosted tool execution logs and connected accounts.
+
+Set `replicated.usageMetrics.enabled: false` to stop future runs. This leaves the
+SDK's built-in instance reporting and previously reported data unchanged. The chart
+also skips this job when `replicated.enabled` is false or `replicated.isAirgap` is true.
