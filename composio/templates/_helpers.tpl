@@ -41,8 +41,10 @@ Expand the name of the chart.
 {{- $workerDb := .Values.thermos.workerDb | default (dict) -}}
 {{- if hasKey $workerDb "enabled" -}}
 {{- ternary "true" "false" $workerDb.enabled -}}
-{{- else -}}
+{{- else if eq (include "composio.temporalEnabled" .) "true" -}}
 true
+{{- else -}}
+false
 {{- end -}}
 {{- end -}}
 
@@ -327,9 +329,130 @@ Return the Temporal frontend address used by Composio services.
 {{- end }}
 
 {{/*
+Temporal frontend Thermos dials. Empty hostPort keeps the bundled frontend.
+*/}}
+{{- define "composio.temporalHostPort" -}}
+{{- $temporal := .Values.thermos.temporal | default dict -}}
+{{- if $temporal.hostPort -}}
+{{- $temporal.hostPort -}}
+{{- else -}}
+{{- include "composio.temporal.frontendAddress" . -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+"true" when Thermos should block startup until its namespaces exist.
+A boolean false must not pass through `default`, which treats false as empty.
+*/}}
+{{- define "composio.temporalWaitForNamespaces" -}}
+{{- $temporal := .Values.thermos.temporal | default dict -}}
+{{- if hasKey $temporal "waitForNamespaces" -}}
+{{- if $temporal.waitForNamespaces }}true{{- else }}false{{- end -}}
+{{- else -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+"true" when Thermos should set DISABLE_TEMPORAL_TLS.
+*/}}
+{{- define "composio.temporalDisableTls" -}}
+{{- $temporal := .Values.thermos.temporal | default dict -}}
+{{- if hasKey $temporal "disableTls" -}}
+{{- if $temporal.disableTls }}true{{- else }}false{{- end -}}
+{{- else -}}
+true
+{{- end -}}
+{{- end }}
+
+{{- define "composio.temporalApiKeySecretName" -}}
+{{- $temporal := .Values.thermos.temporal | default dict -}}
+{{- $keys := $temporal.apiKeys | default dict -}}
+{{- default (include "composio.coreSecretName" .) $keys.secretName -}}
+{{- end }}
+
+{{/*
+Per-namespace Temporal Cloud API keys. Optional so a bundled server with no
+auth still starts. The webhook env name matches Thermos: TEMPORAL_WEBHOOK_API_KEY_VAR.
+*/}}
+{{- define "composio.temporalApiKeyEnv" -}}
+{{- if eq (include "composio.temporalEnabled" .) "true" }}
+{{- $secret := include "composio.temporalApiKeySecretName" . }}
+{{- $temporal := .Values.thermos.temporal | default dict -}}
+{{- $keys := $temporal.apiKeys | default dict -}}
+- name: TEMPORAL_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.miscellaneous | default "TEMPORAL_API_KEY" }}
+      optional: true
+- name: TEMPORAL_WEBHOOK_API_KEY_VAR
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.webhook | default "TEMPORAL_WEBHOOK_API_KEY_VAR" }}
+      optional: true
+- name: TEMPORAL_BATCHED_POLLING_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.batchedPolling | default "TEMPORAL_BATCHED_POLLING_API_KEY" }}
+      optional: true
+- name: TEMPORAL_TIMER_SHARDS_API_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret }}
+      key: {{ $keys.timerShards | default "TEMPORAL_TIMER_SHARDS_API_KEY" }}
+      optional: true
+{{- end }}
+{{- end }}
+
+{{/*
+Thermos sends workflow payloads to the codec Service when it is enabled.
+The SDK joins this URL with encode and decode, so the slash is required.
+*/}}
+{{- define "composio.temporalCodecEndpointEnv" -}}
+{{- if .Values.codecServer.enabled }}
+- name: TEMPORAL_CODEC_ENDPOINT
+  value: {{ printf "http://%s-temporal-codec-server:%v/" .Release.Name .Values.codecServer.service.port | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+Static AWS keys for LocalStack or MinIO. Leave disabled when the pod uses IRSA.
+*/}}
+{{- define "composio.thermosAwsCredentialEnv" -}}
+{{- $aws := .Values.thermos.aws | default dict -}}
+{{- $creds := $aws.staticCredentials | default dict -}}
+{{- if $creds.enabled }}
+- name: AWS_ACCESS_KEY_ID
+  valueFrom:
+    secretKeyRef:
+      name: {{ default (include "composio.coreSecretName" .) $creds.secretName }}
+      key: {{ $creds.accessKeyIdKey | default "AWS_ACCESS_KEY_ID" }}
+      optional: true
+- name: AWS_SECRET_ACCESS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ default (include "composio.coreSecretName" .) $creds.secretName }}
+      key: {{ $creds.secretAccessKeyKey | default "AWS_SECRET_ACCESS_KEY" }}
+      optional: true
+{{- end }}
+{{- end }}
+
+{{- define "composio.hostAliases" -}}
+{{- with .Values.global.hostAliases }}
+hostAliases:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+
+{{/*
 Wait until Temporal frontend and configured namespaces are available.
 */}}
 {{- define "composio.temporalNamespaceWaitInitContainer" -}}
+{{- if eq (include "composio.temporalWaitForNamespaces" .) "true" }}
+{{- $namespaces := .Values.thermos.temporal.namespaces }}
 - name: wait-for-temporal-namespaces
   image: "{{ .Values.temporal.admintools.image.repository }}:{{ .Values.temporal.admintools.image.tag }}"
   imagePullPolicy: {{ .Values.temporal.admintools.image.pullPolicy }}
@@ -341,15 +464,16 @@ Wait until Temporal frontend and configured namespaces are available.
         echo "waiting for temporal frontend"
         sleep 5
       done
-      {{- range $namespace := .Values.temporal.server.config.namespaces.namespace }}
-      until temporal operator namespace describe -n {{ $namespace.name | quote }} >/dev/null 2>&1; do
-        echo "waiting for temporal namespace {{ $namespace.name }}"
+      {{- range $namespace := list $namespaces.miscellaneous $namespaces.webhook $namespaces.batchedPolling $namespaces.timerShards }}
+      until temporal operator namespace describe -n {{ $namespace | quote }} >/dev/null 2>&1; do
+        echo "waiting for temporal namespace {{ $namespace }}"
         sleep 5
       done
       {{- end }}
   env:
     - name: TEMPORAL_ADDRESS
-      value: {{ include "composio.temporal.frontendAddress" . | quote }}
+      value: {{ include "composio.temporalHostPort" . | quote }}
+{{- end }}
 {{- end }}
 
 {{/*
