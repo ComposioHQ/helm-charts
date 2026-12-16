@@ -51,7 +51,7 @@ assert_config glean glean Glean-Stable 3GwShNBOwcf13Bs7i5pfn3N8TDh \
   oci://registry.composio.io/composio-rodent/glean-stable/composio glean glean \
   0.2.87-glean
 
-for retired in "" standard Nightly select-channel unsupported; do
+for retired in "" standard Nightly nightly Stable stable GLEAN select-channel unsupported; do
   if RELEASE_TYPE="${retired}" bash "${SCRIPT}" >/dev/null 2>&1; then
     fail "unexpected publisher route for '${retired}'"
   fi

@@ -4,6 +4,6 @@ dependencies:
   version: 0.68.1
 - name: replicated
   repository: oci://registry.replicated.com/library
-  version: 1.19.12
-digest: sha256:047a93621edbc9b9f144ca43f5cf379f893bc520554a722bfe90bf88883a4fcd
-generated: "2026-10-24T01:37:11.370234+05:30"
+  version: 1.20.1
+digest: sha256:490512e3a33e3cf5663eb0b76b7cc12641e58773f77b950e85f1e1a858470794
+generated: "2026-12-07T05:03:22.223279+05:30"

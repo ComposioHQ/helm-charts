@@ -59,6 +59,10 @@ data:
   {{ end }}
   NEXT_PUBLIC_DISABLE_SOCIAL_LOGIN: {{ .Values.apollo.nextPublicDisableSocialLogin | quote }}
   {{- if .Values.otel.enabled }}
+  ENABLE_OTEL_COLLECTOR_TRACES: {{ .Values.otel.traces.enabled | toString | quote }}
+  OTEL_COLLECTOR_TRACES_ENDPOINT: {{ .Values.otel.exporter.otlp.tracesEndpoint | default (printf "http://%s-otel-collector:4318/v1/traces" .Release.Name) | quote }}
+  ENABLE_DIRECT_DATADOG_TRACES: {{ .Values.otel.apollo.directDatadogTraces | toString | quote }}
+  OTEL_RESOURCE_ATTRIBUTES_ENVIRONMENT: {{ .Values.otel.environment | quote }}
   OTEL_ENABLED: {{ .Values.otel.enabled | quote }}
   OTEL_SERVICE_NAME: {{ .Values.otel.apollo.serviceName | default "apollo" | quote }}
   OTEL_SERVICE_VERSION: {{ .Values.otel.apollo.serviceVersion | default "1.0.0" | quote }}
@@ -68,8 +72,8 @@ data:
   OTEL_EXPORTER_OTLP_INSECURE: {{ .Values.otel.exporter.otlp.insecure | default "true" | quote }}
   OTEL_TRACES_EXPORTER: "otlp"
   OTEL_METRICS_EXPORTER: "otlp"
-  OTEL_LOGS_EXPORTER: "otlp"
-  ENABLE_OTEL_METRICS: {{ .Values.otel.metrics.enabled | default "true" | quote }}
+  OTEL_LOGS_EXPORTER: {{ ternary "otlp" "none" .Values.otel.logs.enabled | quote }}
+  ENABLE_OTEL_METRICS: {{ .Values.otel.metrics.enabled | toString | quote }}
   OTEL_METRICS_ENDPOINT: {{ .Values.otel.apollo.metricsEndpoint | default (printf "http://%s-otel-collector:4318/v1/metrics" .Release.Name) | quote }}
   OTEL_RESOURCE_ATTRIBUTES: "service.name={{ .Values.otel.apollo.serviceName | default "apollo" }},service.version={{ .Values.otel.apollo.serviceVersion | default "1.0.0" }},deployment.environment={{ .Values.otel.environment | default .Values.global.environment | default "development" }}"
   {{- end }}
@@ -145,11 +149,34 @@ data:
   UNIFIED_VECTOR_STORE_INDEX_TOOL: {{ .Values.apollo.search.unified.indexTool | default "ToolData" | quote }}
   UNIFIED_VECTOR_STORE_INDEX_PLAN: {{ .Values.apollo.search.unified.indexPlan | default "UsecasePlans" | quote }}
   {{- end }}
-  # Reranker Configuration
-  RERANKER_MODEL: {{ .Values.apollo.search.reranker.model | default "openai:gpt-5.2" | quote }}
-  {{- if .Values.apollo.search.reranker.openaiCompatBaseUrl }}
-  RERANKER_OPENAI_COMPAT_BASE_URL: {{ .Values.apollo.search.reranker.openaiCompatBaseUrl | quote }}
-  {{- else }}
-  RERANKER_OPENAI_COMPAT_BASE_URL: "https://api.openai.com/v1"
+  {{- $reranker := .Values.apollo.search.reranker | default dict }}
+  {{- $legacyModel := $reranker.model | default "" }}
+  {{- range .Values.apollo.env }}
+  {{- if eq .name "RERANKER_MODEL" }}
+  {{- $legacyModel = .value | default "" }}
   {{- end }}
+  {{- end }}
+  {{- $inherited := "openai > gpt-6-luna" }}
+  {{- if $legacyModel }}
+  {{- $inherited = include "composio.legacySearchReranker" (trim $legacyModel) | default $inherited }}
+  {{- end }}
+  {{- range $env, $override := dict "LANGUAGE_MODELS_PLAN_SEARCH_RERANK" .Values.apollo.languageModelsPlanSearchRerank "LANGUAGE_MODELS_TOOL_SEARCH_RERANK" .Values.apollo.languageModelsToolSearchRerank }}
+  {{- if eq $override nil }}
+  {{ $env }}: {{ $inherited | quote }}
+  {{- else if $override }}
+  {{ $env }}: {{ $override | quote }}
+  {{- end }}
+  {{- end }}
+  {{- with $reranker.openaiCompatBaseUrl }}
+  TOOL_SEARCH_RERANK_OPENAI_BASE_URL: {{ . | quote }}
+  {{- end }}
+  {{- end }}
+  {{- with .Values.apollo.languageModelsInvokeLlm }}
+  LANGUAGE_MODELS_INVOKE_LLM: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.apollo.languageModelsWorkbenchSyntaxRepair }}
+  LANGUAGE_MODELS_WORKBENCH_SYNTAX_REPAIR: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.apollo.decisionModelsSessionHooks }}
+  DECISION_MODELS_SESSION_HOOKS: {{ . | quote }}
   {{- end }}

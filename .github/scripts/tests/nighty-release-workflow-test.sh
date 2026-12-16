@@ -70,6 +70,15 @@ assert_eq "release concurrency cancellation" \
 
 assert_contains "config resolver" \
   'bash ./.github/scripts/resolve-release-config.sh'
+assert_eq "resolver requires an explicit choice" \
+  "$(yq -r '.jobs.release-config.steps[] | select(.id == "config") | .env.RELEASE_TYPE' "${WORKFLOW}")" \
+  '${{ inputs.release_type }}'
+assert_eq "secrets require validated Glean configuration" \
+  "$(yq -r '.jobs.nightly-secrets.if' "${WORKFLOW}")" \
+  "needs.release-config.outputs.release_type == 'glean'"
+assert_eq "notifications require validated Glean configuration" \
+  "$(yq -r '.jobs.notify-nightly-report.if' "${WORKFLOW}")" \
+  "always() && needs.release-config.outputs.release_type == 'glean'"
 assert_contains "selected chart" \
   'CHART_OCI_REF: ${{ needs.release-config.outputs.chart_oci_ref }}'
 assert_contains "selected channel name" \
@@ -78,8 +87,12 @@ assert_contains "selected channel id" \
   'RELEASE_CHANNEL_ID: ${{ needs.release-config.outputs.channel_id }}'
 assert_contains "selected tag mode" \
   'TAG_CALCULATION_MODE: ${{ needs.release-config.outputs.tag_calculation_mode }}'
-assert_contains "selected promotion" \
-  '--promote "${{ needs.release-config.outputs.channel_name }}"'
+assert_eq "promotion channel comes from the resolver" \
+  "$(yq -r '.jobs.replicated-release.steps[] | select(.run | contains("replicated release create")) | .env.CHANNEL_NAME' "${WORKFLOW}")" \
+  '${{ needs.release-config.outputs.channel_name }}'
+assert_eq "only promote to the resolved channel" \
+  "$(grep -F -- '--promote' "${WORKFLOW}" | sed -E 's/^[[:space:]]*//; s/[[:space:]]*\\$//')" \
+  '--promote "${CHANNEL_NAME}"'
 
 assert_eq "seed channel name output removed" \
   "$(yq -r '.jobs.release-config.outputs.seed_channel_name // "absent"' "${WORKFLOW}")" \

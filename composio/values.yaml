@@ -290,6 +290,20 @@ apollo:
     scaleUpPeriodSeconds: 15
     # -- Number of pods to scale up at once
     scaleUpPods: 4
+  # Model lists: Apollo's LANGUAGE_MODELS_* and DECISION_MODELS_* env vars, named after them.
+  # Each takes one model ID, "<provider> > <model>", or a JSON list such as
+  # '[{"model":"openai > gpt-6-luna","providerOptions":{"openai":{"reasoningEffort":"low"}}}]'.
+  # The openai provider uses openAI.secretRef and openAI.baseUrl. Empty leaves Apollo's built-in list.
+  # -- Plan-search model list. Unset inherits the legacy search model or defaults to openai > gpt-6-luna. An empty string uses Apollo's fallback.
+  languageModelsPlanSearchRerank: null
+  # -- Tool-search model list. Unset inherits the legacy search model or defaults to openai > gpt-6-luna. An empty string uses Apollo's fallback.
+  languageModelsToolSearchRerank: null
+  # -- Models that answer the workbench's invoke_llm
+  languageModelsInvokeLlm: "openai > gpt-6-luna"
+  # -- Models that repair workbench Python syntax
+  languageModelsWorkbenchSyntaxRepair: "openai > gpt-6-luna"
+  # -- Decision models that judge session hooks
+  decisionModelsSessionHooks: "openai > gpt-6-luna"
   # Search System Configuration
   search:
     # -- Enable search system
@@ -328,12 +342,6 @@ apollo:
       collection: "ToolSchemas"
       # -- Weaviate API key (optional, only needed for Weaviate Cloud)
       # apiKey: ""
-    # Reranker Configuration
-    reranker:
-      # -- Reranker model (format: "provider:model" or just "gemini")
-      model: "openai:gpt-5.2" # Format: "provider:model" (e.g., "groq:openai/gpt-oss-120b", "openai:gpt-5.2", "gemini:gemini-3-flash-preview")
-      # -- Custom base URL for OpenAI-compatible reranker APIs (optional)
-      openaiCompatBaseUrl: "https://api.openai.com/v1"
 # Thermos service configuration (workflow execution service)
 thermos:
   # -- Number of Thermos pod replicas
@@ -451,6 +459,31 @@ thermos:
 toolkitRegistry:
   # -- Number of toolkit registry pod replicas
   replicaCount: 2
+  autoscaling:
+    # -- Enable HPA for the read-only toolkit registry Deployment.
+    enabled: false
+    # -- Minimum number of registry replicas.
+    minReplicas: 2
+    # -- Maximum number of registry replicas.
+    maxReplicas: 10
+    # -- Target CPU utilization as a percentage of requests; null disables this metric.
+    targetCPUUtilizationPercentage: 70
+    # -- Target memory utilization as a percentage of requests; null disables this metric.
+    targetMemoryUtilizationPercentage: 80
+    # -- Stabilization window for scale down (seconds).
+    scaleDownStabilizationWindowSeconds: 300
+    # -- Maximum percentage of replicas removed per scale down period.
+    scaleDownPercent: 10
+    # -- Scale down period (seconds).
+    scaleDownPeriodSeconds: 60
+    # -- Stabilization window for scale up (seconds).
+    scaleUpStabilizationWindowSeconds: 60
+    # -- Maximum percentage of replicas added per scale up period.
+    scaleUpPercent: 100
+    # -- Scale up period (seconds).
+    scaleUpPeriodSeconds: 15
+    # -- Maximum number of replicas added per scale up period; the larger scale up policy wins.
+    scaleUpPods: 4
   image:
     # -- Toolkit registry image repository (used when imageName is not set)
     repository: composio-self-host/thermos-toolkit-registry
@@ -842,6 +875,8 @@ otel:
   environment: "development"
   # Service-specific OpenTelemetry configurations
   apollo:
+    # -- Enable the separate direct Datadog trace export leg.
+    directDatadogTraces: false
     # -- Apollo service name
     serviceName: "apollo"
     # -- Apollo service version
@@ -959,6 +994,16 @@ otel:
         # -- Service account annotations (for Workload Identity)
         annotations:
           iam.gke.io/gcp-service-account: "otel-collector@self-host-kubernetes.iam.gserviceaccount.com"
+    # -- Complete collector configuration; replaces config instead of merging exporter maps.
+    configOverride: null
+    # -- Additional collector environment variables.
+    extraEnv: []
+    # -- Additional collector volumes (use existing Secret references for credentials).
+    extraVolumes: []
+    # -- Additional collector volume mounts.
+    extraVolumeMounts: []
+    # -- Allow the collector to discover pods in the release namespace for scraping.
+    podDiscovery: false
     # Collector pipeline configuration
     config:
       # Exporters configuration
@@ -1128,13 +1173,37 @@ mercury:
     type: ClusterIP
     # -- Service port
     port: 8080
-  # Knative autoscaling configuration
+  # Deployment HPA settings and existing Knative autoscaling settings.
   autoscaling:
-    # -- Minimum number of replicas
+    # -- Enable HPA for Mercury's regular Deployment; ignored when useKnative is true.
+    enabled: false
+    # -- Minimum number of Deployment replicas.
+    minReplicas: 2
+    # -- Maximum number of Deployment replicas.
+    maxReplicas: 10
+    # -- Target CPU utilization as a percentage of requests; null disables this metric.
+    targetCPUUtilizationPercentage: 70
+    # -- Target memory utilization as a percentage of requests; null disables this metric.
+    targetMemoryUtilizationPercentage: 80
+    # -- Stabilization window for scale down (seconds).
+    scaleDownStabilizationWindowSeconds: 300
+    # -- Maximum percentage of replicas removed per scale down period.
+    scaleDownPercent: 10
+    # -- Scale down period (seconds).
+    scaleDownPeriodSeconds: 60
+    # -- Stabilization window for scale up (seconds).
+    scaleUpStabilizationWindowSeconds: 60
+    # -- Maximum percentage of replicas added per scale up period.
+    scaleUpPercent: 100
+    # -- Scale up period (seconds).
+    scaleUpPeriodSeconds: 15
+    # -- Maximum number of replicas added per scale up period; the larger scale up policy wins.
+    scaleUpPods: 4
+    # -- Minimum number of Knative replicas.
     minScale: 1
-    # -- Maximum number of replicas
+    # -- Maximum number of Knative replicas.
     maxScale: 10
-    # -- Target metric value for autoscaling
+    # -- Knative autoscaling target.
     target: 80
   # -- Container concurrency (0 = unlimited)
   containerConcurrency: 0
@@ -1468,6 +1537,31 @@ egateway:
     name: egatewaydb
   admin:
     replicaCount: 1
+    autoscaling:
+      # -- Enable HPA for the eGateway admin Deployment.
+      enabled: false
+      # -- Minimum number of admin replicas.
+      minReplicas: 2
+      # -- Maximum number of admin replicas.
+      maxReplicas: 10
+      # -- Target CPU utilization as a percentage of requests; null disables this metric.
+      targetCPUUtilizationPercentage: 70
+      # -- Target memory utilization as a percentage of requests; null disables this metric.
+      targetMemoryUtilizationPercentage: 80
+      # -- Stabilization window for scale down (seconds).
+      scaleDownStabilizationWindowSeconds: 300
+      # -- Maximum percentage of replicas removed per scale down period.
+      scaleDownPercent: 10
+      # -- Scale down period (seconds).
+      scaleDownPeriodSeconds: 60
+      # -- Stabilization window for scale up (seconds).
+      scaleUpStabilizationWindowSeconds: 60
+      # -- Maximum percentage of replicas added per scale up period.
+      scaleUpPercent: 100
+      # -- Scale up period (seconds).
+      scaleUpPeriodSeconds: 15
+      # -- Maximum number of replicas added per scale up period; the larger scale up policy wins.
+      scaleUpPods: 4
     image:
       # -- Admin image repository
       repository: composio-self-host/egateway-admin
@@ -1492,6 +1586,31 @@ egateway:
     tolerations: []
   proxy:
     replicaCount: 1
+    autoscaling:
+      # -- Enable HPA for the eGateway proxy Deployment.
+      enabled: false
+      # -- Minimum number of proxy replicas.
+      minReplicas: 2
+      # -- Maximum number of proxy replicas.
+      maxReplicas: 10
+      # -- Target CPU utilization as a percentage of requests; null disables this metric.
+      targetCPUUtilizationPercentage: 70
+      # -- Target memory utilization as a percentage of requests; null disables this metric.
+      targetMemoryUtilizationPercentage: 80
+      # -- Stabilization window for scale down (seconds).
+      scaleDownStabilizationWindowSeconds: 300
+      # -- Maximum percentage of replicas removed per scale down period.
+      scaleDownPercent: 10
+      # -- Scale down period (seconds).
+      scaleDownPeriodSeconds: 60
+      # -- Stabilization window for scale up (seconds).
+      scaleUpStabilizationWindowSeconds: 60
+      # -- Maximum percentage of replicas added per scale up period.
+      scaleUpPercent: 100
+      # -- Scale up period (seconds).
+      scaleUpPeriodSeconds: 15
+      # -- Maximum number of replicas added per scale up period; the larger scale up policy wins.
+      scaleUpPods: 4
     image:
       # -- Proxy image repository
       repository: composio-self-host/egateway-proxy

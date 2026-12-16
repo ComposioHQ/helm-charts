@@ -1,6 +1,6 @@
 # composio
 
-![Version: 1.1.0](https://img.shields.io/badge/Version-1.1.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 1.1.0](https://img.shields.io/badge/AppVersion-1.1.0-informational?style=flat-square)
+![Version: 0.2.14](https://img.shields.io/badge/Version-0.2.14-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: 0.2.14](https://img.shields.io/badge/AppVersion-0.2.14-informational?style=flat-square)
 
 A Helm chart for Composio
 
@@ -11,6 +11,9 @@ A Helm chart for Composio
 | file://./charts/temporal | temporal(temporal) | 0.68.1 |
 
 ## Values
+
+For regular Kubernetes pod autoscaling, see the [HPA configuration guide](../docs/pod-autoscaling.md)
+and the optional [autoscaling values profile](values-autoscaling.yaml).
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
@@ -34,6 +37,7 @@ A Helm chart for Composio
 | apollo.dbInit.image.pullPolicy | string | `"Always"` | Image pull policy |
 | apollo.dbInit.image.repository | string | `"composio-self-host/apollo-db-init"` | Database init image repository |
 | apollo.dbInit.image.tag | string | `"release-20251209_00"` | Database init image tag |
+| apollo.decisionModelsSessionHooks | string | `"openai > gpt-6-luna"` | Decision models that judge session hooks |
 | apollo.disableSensitiveCredentialsMasking | bool | `false` | Disable sensitive credential masking in self-hosted Apollo via DISABLE_SENSITIVE_CREDENTIALS_MASKING. |
 | apollo.image.pullPolicy | string | `"Always"` | Image pull policy |
 | apollo.image.repository | string | `"composio-self-host/apollo"` | Apollo image repository |
@@ -43,6 +47,10 @@ A Helm chart for Composio
 | apollo.ingress.enabled | bool | `false` | Enable ingress |
 | apollo.ingress.host | string | `"abc.example.com"` | Hostname for Apollo ingress |
 | apollo.ingress.tls | list | `[]` | TLS configuration |
+| apollo.languageModelsInvokeLlm | string | `"openai > gpt-6-luna"` | Models that answer the workbench's invoke_llm |
+| apollo.languageModelsPlanSearchRerank | string | `nil` | Plan-search model list. Unset inherits the legacy search model or defaults to openai > gpt-6-luna. An empty string uses Apollo's fallback. |
+| apollo.languageModelsToolSearchRerank | string | `nil` | Tool-search model list. Unset inherits the legacy search model or defaults to openai > gpt-6-luna. An empty string uses Apollo's fallback. |
+| apollo.languageModelsWorkbenchSyntaxRepair | string | `"openai > gpt-6-luna"` | Models that repair workbench Python syntax |
 | apollo.objectStorage.accessKey.key | string | `"S3_ACCESS_KEY_ID"` | Key name in the secret |
 | apollo.objectStorage.accessKey.secretName | string | `"s3-cred"` | Secret name containing S3 access key |
 | apollo.objectStorage.azureConnectionString.key | string | `"AZURE_CONNECTION_STRING"` | Key name in the secret |

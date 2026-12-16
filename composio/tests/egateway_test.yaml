@@ -185,6 +185,19 @@ tests:
       - hasDocuments:
           count: 0
 
+  - it: should probe the bundled FusionAuth health endpoint for readiness and liveness
+    template: egateway/egateway-fusionauth.yaml
+    documentIndex: 1
+    set:
+      egateway.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /api/health
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.path
+          value: /api/health
+
   - it: should point FusionAuth at its own database
     template: egateway/egateway-fusionauth.yaml
     documentIndex: 1
