@@ -41,8 +41,10 @@ Expand the name of the chart.
 {{- $workerDb := .Values.thermos.workerDb | default (dict) -}}
 {{- if hasKey $workerDb "enabled" -}}
 {{- ternary "true" "false" $workerDb.enabled -}}
-{{- else -}}
+{{- else if eq (include "composio.temporalEnabled" .) "true" -}}
 true
+{{- else -}}
+false
 {{- end -}}
 {{- end -}}
 

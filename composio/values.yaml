@@ -639,18 +639,18 @@ codecServer:
     # -- Full image name (optional, overrides repository:tag if set)
     imageName: ""
   service:
-    # -- Service type. Keep ClusterIP. The Temporal Cloud UI uses codecServer.ingress over HTTPS, then this Service.
+    # -- Service type. Keep ClusterIP. Managed VPC publishes https://codec.<api-domain> on the private API load balancer.
     type: ClusterIP
-    # -- HTTP port. The UI calls POST /encode and POST /decode.
+    # -- HTTP port. Workers call POST /encode here. The Cloud UI calls POST /decode through the load balancer.
     port: 8081
-  # -- none leaves /decode open for a port-forward. temporal-cloud-jwt requires the Cloud UI user token.
+  # -- none leaves /decode open for a port-forward. temporal-cloud-jwt requires the Cloud UI user token on /decode. /encode stays open for workers.
   auth: none
   # -- CORS origin. Empty uses * when auth is none, and https://cloud.temporal.io when auth is temporal-cloud-jwt.
   corsOrigin: ""
   # -- JWKS for temporal-cloud-jwt. The browser sends Authorization: Bearer from Pass user access token.
   jwksUrl: "https://login.tmprl.cloud/.well-known/jwks.json"
   ingress:
-    # -- Enable the HTTPS ingress the Temporal Cloud UI calls. Leave the Service as ClusterIP.
+    # -- Chart ingress for a cluster that has an ingress controller. Managed VPC keeps this off and routes the codec on its private load balancer.
     enabled: false
     # -- Ingress class name
     className: ""

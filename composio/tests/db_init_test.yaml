@@ -459,6 +459,15 @@ tests:
           path: spec.template.spec.containers[0].args[2]
           pattern: 'CREATE DATABASE "thermos_workerdb";'
 
+  - it: should create the Thermos worker DB when temporal is enabled
+    set:
+      databaseMigration.enabled: true
+      features.temporal: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[2]
+          pattern: 'CREATE DATABASE "thermos_workerdb";'
+
   - it: should create the Thermos worker DB when explicitly enabled
     set:
       databaseMigration.enabled: true

@@ -1,4 +1,4 @@
-{{- if and $.Values.server.config.namespaces.create $.Values.server.config.namespaces.namespace }}
+{{- if and $.Values.server.enabled $.Values.server.config.namespaces.create $.Values.server.config.namespaces.namespace }}
 apiVersion: batch/v1
 kind: Job
 metadata:

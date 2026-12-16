@@ -137,6 +137,21 @@ tests:
           path: spec.template.spec.initContainers[0].name
           value: wait-for-temporal-namespaces
 
+  - it: points thermos at the codec service when the codec server is enabled
+    template: thermos/thermos.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      features.temporal: true
+      codecServer.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TEMPORAL_CODEC_ENDPOINT
+            value: http://RELEASE-NAME-temporal-codec-server:8081/
+
   - it: skips the namespace wait for temporal cloud
     template: thermos/thermos.yaml
     documentSelector:
