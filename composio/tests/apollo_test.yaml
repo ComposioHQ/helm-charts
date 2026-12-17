@@ -1,8 +1,37 @@
 suite: test apollo deployment
 templates:
   - apollo/apollo.yaml
+  - apollo/apollo-configmap.yaml
 tests:
+  - it: runtime still uses the core secret when migration credentials are separate
+    template: apollo/apollo.yaml
+    documentIndex: 0
+    set:
+      global.disableK8SecretCheck: true
+      secret.name: runtime-secret
+      apollo.dbInit.databaseSecret.name: apollo-migrations
+      apollo.dbInit.databaseSecret.key: MIGRATION_URL
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_URL
+            valueFrom:
+              secretKeyRef:
+                name: runtime-secret
+                key: POSTGRES_URL
+                optional: true
+
+  - it: should annotate pods with the apollo config checksum
+    template: apollo/apollo.yaml
+    documentIndex: 0
+    asserts:
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/config"]
+          pattern: '^[a-f0-9]{64}$'
+
   - it: should create apollo deployment
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -21,6 +50,7 @@ tests:
           value: RELEASE-NAME
 
   - it: should not set serviceAccountName when SA is disabled
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -31,6 +61,7 @@ tests:
           path: spec.template.spec.serviceAccountName
 
   - it: should set serviceAccountName when SA is enabled
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -43,6 +74,7 @@ tests:
           value: apollo-sa
 
   - it: should have correct replica count
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -54,6 +86,7 @@ tests:
           value: 3
 
   - it: should use correct image
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -70,6 +103,7 @@ tests:
           value: IfNotPresent
 
   - it: should have correct port configuration
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -80,6 +114,7 @@ tests:
           value: 9900
 
   - it: should have liveness probe
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -96,6 +131,7 @@ tests:
           value: 60
 
   - it: should have readiness probe
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -109,6 +145,7 @@ tests:
           value: 9900
 
   - it: should have rolling update strategy
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -125,6 +162,7 @@ tests:
           value: 1
 
   - it: should include image pull secrets when configured
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -137,6 +175,7 @@ tests:
           value: test-secret
 
   - it: should mount apollo secrets under /etc/secrets/apollo
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -159,6 +198,7 @@ tests:
             emptyDir: {}
 
   - it: should expose advanced auth params beta
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -169,7 +209,34 @@ tests:
             name: EXPOSE_ADVANCED_AUTH_PARAMS_BETA
             value: "true"
 
+  - it: should preserve a shared OpenAI gateway and legacy model with the released Apollo image
+    set:
+      openAI.baseUrl: https://shared.example/v1
+      apollo.search.enabled: true
+      apollo.search.reranker.openaiCompatBaseUrl: https://shared.example/v1
+      apollo.search.reranker.model: openai:gpt-5-mini
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OPENAI_BASE_URL
+            value: https://shared.example/v1
+        template: apollo/apollo.yaml
+        documentIndex: 0
+      - notExists:
+          path: data.RERANKER_OPENAI_COMPAT_BASE_URL
+        template: apollo/apollo-configmap.yaml
+      - equal:
+          path: data.LANGUAGE_MODELS_PLAN_SEARCH_RERANK
+          value: "openai > gpt-5-mini"
+        template: apollo/apollo-configmap.yaml
+      - equal:
+          path: data.LANGUAGE_MODELS_TOOL_SEARCH_RERANK
+          value: "openai > gpt-5-mini"
+        template: apollo/apollo-configmap.yaml
+
   - it: should keep OPENAI_API_KEY optional even when openai integration is disabled
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -187,6 +254,7 @@ tests:
                 optional: true
 
   - it: should render additional apollo init containers
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -216,6 +284,7 @@ tests:
           value: /etc/secrets/apollo
 
   - it: should allow overriding apollo secrets dir
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -235,6 +304,7 @@ tests:
             readOnly: true
 
   - it: should have correct resource limits
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -261,6 +331,7 @@ tests:
           value: "1"
 
   - it: should not configure Redis when external Redis is disabled
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -279,6 +350,7 @@ tests:
           any: true
 
   - it: should configure external Redis URL in direct mode
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -298,6 +370,7 @@ tests:
                 optional: true
 
   - it: should configure external Redis Sentinel envs without REDIS_URL
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Deployment
@@ -370,8 +443,10 @@ tests:
 suite: test apollo service
 templates:
   - apollo/apollo.yaml
+  - apollo/apollo-configmap.yaml
 tests:
   - it: should create apollo service
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Service
@@ -387,6 +462,7 @@ tests:
           value: apollo
 
   - it: should have correct service type and port
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Service
@@ -403,6 +479,7 @@ tests:
           value: 9900
 
   - it: should have correct selector labels
+    template: apollo/apollo.yaml
     documentSelector:
       path: kind
       value: Service

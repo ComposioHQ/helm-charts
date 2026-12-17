@@ -54,7 +54,7 @@ helm-charts/
 ├── index.yaml                 # Helm repository index (served from gh-pages)
 ├── claude.md                  # Older agent-focused doc (kept; values may drift)
 ├── README.md                  # User-facing entry point (links to docs)
-└── .github/workflows/         # CI / nightly release / changelog / secret scan
+└── .github/workflows/         # CI / Glean release / changelog / secret scan
 ```
 
 ## Architecture being deployed
@@ -237,7 +237,7 @@ GitHub Actions in `.github/workflows/`:
 |---------------------------------------|---------------------------------------------------------|--------------|
 | `ci.yaml`                             | `pull_request`                                          | `ct lint`, `helm template --dry-run`, `helm unittest` |
 | `secrets-detection.yml`               | PRs                                                     | Gitleaks scan |
-| `nighty-release.yml`                  | Cron (18:30 UTC) + `workflow_dispatch`                  | Retags ECR images, bumps chart version, opens nightly release PR, kicks off on-prem trigger tests |
+| `nighty-release.yml`                  | `workflow_dispatch` with `release_type=glean`            | Publishes Glean-Stable, opens its tracking PR and runs on-prem tests |
 | `nightly-onprem-trigger-tests.yml`    | `pull_request_target` (label `nightly-release` or open) | Resolves a Replicated release and runs on-prem trigger E2E tests |
 | `generate-release-changelog.yml`      | `workflow_dispatch`                                     | Diffs two chart versions / OCI refs and writes a Markdown changelog |
 
@@ -253,14 +253,14 @@ Key invariants enforced by CI:
 The chart is published two ways:
 
 1. **GitHub Pages Helm repo** — packaged `.tgz` files land in `helm-release/` and `index.yaml` is regenerated. Hosted at `https://composiohq.github.io/helm-charts/`. Older PR `helm-release.yaml` automation is referenced in `claude.md`; verify the live workflow before relying on it.
-2. **Replicated** — `manifests/composio.yaml` is a KOTS `HelmChart` resource that pins `spec.chart.chartVersion` (currently `0.1.110`). KOTS resolves the chart by `name` + `chartVersion`; the manifest does **not** reference a specific `.tgz` filename. The `manifests/composio-*.tgz` you see committed alongside it (e.g. `composio-0.1.40.tgz`) is a historical/seed artifact and is not regenerated on every chart bump — the actual chart artifact for a Replicated release is produced by the release pipeline (`nighty-release.yml` → Replicated registry).
+2. **Replicated** — `manifests/composio.yaml` is a KOTS `HelmChart` resource that pins `spec.chart.chartVersion` (currently `0.1.110`). KOTS resolves the chart by `name` + `chartVersion`; the manifest does **not** reference a specific `.tgz` filename. The `manifests/composio-*.tgz` you see committed alongside it (e.g. `composio-0.1.40.tgz`) is a historical/seed artifact and is not regenerated on every chart bump. Janus packages the shared Nightly release and promotes the same sequence to Stable after qualification and approval. The manual Helm workflow publishes only to Glean-Stable.
 
 Versions to bump when cutting a release:
 
 - `composio/Chart.yaml` → `version` and `appVersion`
 - `manifests/composio.yaml` → `spec.chart.chartVersion`
 
-Image tags used by the nightly release flow are inputs to `nighty-release.yml` (apollo, apollo-db-init, thermos, thermos-db-init, mercury, frontend, weaviate, thermos-toolkit-registry — all default `latest`).
+Image tags used by the Glean release flow are inputs to `nighty-release.yml` (apollo, apollo-db-init, thermos, thermos-db-init, mercury, frontend, weaviate, thermos-toolkit-registry — all default `latest`).
 
 ## Common workflows for agents
 
@@ -302,7 +302,7 @@ git add Chart.yaml Chart.lock charts/
 ## Branch / PR conventions
 
 - Open PRs against `release-stable` (the actual default branch on GitHub). Recent merged PRs (#251, #249, #248, #244, #241) all targeted `release-stable`. The `master` branch referenced in older docs and `claude.md` does not exist.
-- Nightly release automation in `nighty-release.yml` opens its own PRs against `release-stable`.
+- Glean release automation in `nighty-release.yml` opens its own PRs against `release-stable`. Avoid dispatching or rerunning older versions of this workflow against shared channels.
 - Conventional-commit style titles are used in history (`feat:`, `fix:`, `chore:`). Match the surrounding style.
 - Required PR description sections used by other Composio repos (`# Description`, `# How did I test this PR`) are not enforced here, but are recommended.
 - PRs labeled `nightly-release` trigger the on-prem trigger tests.
