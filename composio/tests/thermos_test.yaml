@@ -286,6 +286,11 @@ tests:
       - matchRegex:
           path: spec.template.spec.initContainers[0].image
           pattern: ".*/composio-self-host/thermos-toolkit-registry:[^/]+$"
+      - equal:
+          path: spec.template.spec.initContainers[0].command
+          value: ["pg_isready"]
+      - notExists:
+          path: spec.template.spec.initContainers[0].env
 
   - it: should percent-encode toolkit registry db url and preserve literal wait arguments
     template: thermos/thermos.yaml
@@ -305,11 +310,28 @@ tests:
           path: spec.template.spec.initContainers[0].args
           value: ["-h", "RELEASE-NAME-toolkit-registry", "-p", "5432", "-U", "user$name@example.com", "-d", "thermos db/prod"]
 
-  - it: should configure a bounded shell-free toolkit registry wait
+  - it: should use pg_isready for a digest-pinned registry without assuming it has pg-wait
     template: thermos/thermos.yaml
     documentSelector:
       path: kind
       value: Deployment
+    set:
+      toolkitRegistry.image.imageName: registry.example.org/toolkit-registry@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: registry.example.org/toolkit-registry@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - equal:
+          path: spec.template.spec.initContainers[0].command
+          value: ["pg_isready"]
+
+  - it: should use a bounded registry wait when explicitly enabled
+    template: thermos/thermos.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      toolkitRegistry.usePgWait: true
     asserts:
       - equal:
           path: spec.template.spec.initContainers[0].command
@@ -524,6 +546,11 @@ tests:
       - equal:
           path: spec.template.spec.initContainers[0].name
           value: wait-for-toolkit-registry
+      - equal:
+          path: spec.template.spec.initContainers[0].command
+          value: ["pg_isready"]
+      - notExists:
+          path: spec.template.spec.initContainers[0].env
 
   - it: should percent-encode misc worker toolkit registry db url and preserve literal wait arguments
     template: thermos/thermos-misc-workers.yaml
@@ -557,10 +584,11 @@ tests:
           path: spec.template.spec.initContainers[1].name
           value: custom-misc-init
 
-  - it: should configure a bounded shell-free misc worker toolkit registry wait
+  - it: should use a bounded misc worker registry wait when explicitly enabled
     template: thermos/thermos-misc-workers.yaml
     set:
       thermosMiscWorkers.enabled: true
+      toolkitRegistry.usePgWait: true
     asserts:
       - equal:
           path: spec.template.spec.initContainers[0].command

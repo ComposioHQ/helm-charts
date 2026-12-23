@@ -119,6 +119,36 @@ false
 {{- printf "postgresql://%s@%s-toolkit-registry:%v/%s?sslmode=disable" $user .Release.Name (.Values.toolkitRegistry.service.port | int) $database -}}
 {{- end -}}
 
+{{/* Both registry generations include pg_isready. Only the newer image has pg-wait. */}}
+{{- define "composio.toolkitRegistryWaitInitContainer" -}}
+{{- $registry := .Values.toolkitRegistry -}}
+- name: wait-for-toolkit-registry
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 250m, memory: 128Mi}
+  image: {{ include "composio.imageReference" (dict "image" $registry.image "context" .) | quote }}
+  imagePullPolicy: {{ $registry.image.pullPolicy }}
+  {{- if eq ($registry.usePgWait | toString) "true" }}
+  command: ["/usr/local/bin/pg-wait"]
+  env:
+    - name: DB_WAIT_TIMEOUT_SECONDS
+      value: "120"
+    - name: DB_POLL_INTERVAL_SECONDS
+      value: "2"
+  {{- else }}
+  command: ["pg_isready"]
+  {{- end }}
+  args:
+    - -h
+    - {{ printf "%s-toolkit-registry" .Release.Name | quote }}
+    - -p
+    - {{ $registry.service.port | quote }}
+    - -U
+    - {{ $registry.auth.username | quote }}
+    - -d
+    - {{ $registry.database.name | quote }}
+{{- end -}}
+
 {{- define "temporal-encryption-key" -}}
 {{- $coreName := include "composio.coreSecretName" . -}}
 {{- $core := lookup "v1" "Secret" .Release.Namespace $coreName -}}

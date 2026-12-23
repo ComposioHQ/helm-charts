@@ -457,6 +457,8 @@ thermos:
     scaleUpPods: 4
 # Toolkit registry configuration (read-only Postgres with toolkit/tool/trigger data)
 toolkitRegistry:
+  # -- Enable native polling only with a registry image that includes /usr/local/bin/pg-wait.
+  usePgWait: false
   # -- Number of toolkit registry pod replicas
   replicaCount: 2
   autoscaling:
