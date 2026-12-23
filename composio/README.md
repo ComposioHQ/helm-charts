@@ -447,6 +447,17 @@ After the upgrade, verify Apollo has the Sentinel env vars:
 kubectl exec deploy/<release-name>-apollo -n <namespace> -- printenv | grep '^REDIS'
 ```
 
+### Thermos registry readiness
+
+Thermos and its miscellaneous workers run `pg_isready` directly in the toolkit
+registry image. This works with both legacy and distroless images, including
+digest-pinned releases. If the registry is still starting, Kubernetes retries
+the init container with backoff. The workers start only after the check succeeds.
+
+When the registry image includes `/usr/local/bin/pg-wait`, set
+`toolkitRegistry.usePgWait: true` to poll every two seconds for up to 120 seconds
+per init attempt. Set it back to `false` when rolling back to an older image.
+
 ### Weaviate persistent volume permissions
 
 The distroless Weaviate image runs as UID/GID `65532`. `weaviate.podSecurityContext`

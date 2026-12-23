@@ -60,27 +60,7 @@ spec:
         {{- if eq (include "composio.temporalEnabled" .) "true" }}
 {{ include "composio.temporalNamespaceWaitInitContainer" . | nindent 8 }}
         {{- end }}
-        - name: wait-for-toolkit-registry
-          resources:
-            requests: {cpu: 100m, memory: 128Mi}
-            limits: {cpu: 250m, memory: 128Mi}
-          image: {{ include "composio.imageReference" (dict "image" .Values.toolkitRegistry.image "context" .) | quote }}
-          imagePullPolicy: {{ .Values.toolkitRegistry.image.pullPolicy }}
-          command: ["/usr/local/bin/pg-wait"]
-          args:
-            - -h
-            - {{ printf "%s-toolkit-registry" .Release.Name | quote }}
-            - -p
-            - {{ .Values.toolkitRegistry.service.port | quote }}
-            - -U
-            - {{ .Values.toolkitRegistry.auth.username | quote }}
-            - -d
-            - {{ .Values.toolkitRegistry.database.name | quote }}
-          env:
-            - name: DB_WAIT_TIMEOUT_SECONDS
-              value: "120"
-            - name: DB_POLL_INTERVAL_SECONDS
-              value: "2"
+{{- include "composio.toolkitRegistryWaitInitContainer" . | nindent 8 }}
         {{- with .Values.thermos.additionalInitContainers }}
 {{ tpl (toYaml .) $ | nindent 8 }}
         {{- end }}
